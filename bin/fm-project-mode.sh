@@ -24,9 +24,11 @@
 # It is a mutable current-goal line, revised as the work moves, never a
 # milestone list and never written once at registration (the
 # project-management skill owns the propose-and-confirm upkeep procedure).
-# The awk parser below matches only a registry line itself
-# ($1=="-" && $2==<name>), so an indented intent line - or any other
-# indented continuation - never matches and costs this parser nothing.
+# The awk parser below matches only a line whose first two fields are "-" and
+# <name>. awk strips leading whitespace before splitting, so indentation alone
+# does not hide a line from it: a continuation line stays invisible only while
+# it does not itself begin with a dash, which "intent:" does not. An intent
+# line therefore costs this parser nothing.
 #
 # Registered modes:
 #   no-mistakes            full pipeline -> PR -> configured merge authority (default)

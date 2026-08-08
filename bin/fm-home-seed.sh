@@ -685,6 +685,12 @@ sync_project_registry() {
   tmp="$sub_reg.tmp.$$"
   names=$(printf '%s\n' "$@" | awk '{ printf "%s%s", sep, $0; sep="\034" }')
   if [ -f "$sub_reg" ]; then
+    # Each selected project's entry is rewritten at the bottom of the file, so
+    # the indented continuation lines beneath its old entry (the intent line,
+    # header of bin/fm-project-mode.sh) have to leave with it; left behind they
+    # would read as the intent of whichever entry now precedes them. Only the
+    # registry line itself is copied over from the primary home below, so the
+    # captain-private intent line never reaches a secondmate home at all.
     awk -v names="$names" '
       BEGIN {
         split(names, a, "\034")
