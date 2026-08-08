@@ -690,7 +690,9 @@ sync_project_registry() {
         split(names, a, "\034")
         for (i in a) selected[a[i]]=1
       }
-      !($1=="-" && ($2 in selected)) { print }
+      $1=="-" && ($2 in selected) { dropping=1; next }
+      dropping && NF > 0 && /^[[:space:]]/ { next }
+      { dropping=0; print }
     ' "$sub_reg" > "$tmp"
   else
     : > "$tmp"

@@ -45,11 +45,11 @@ out=$(run_mode after-intent 2>/dev/null) || fail "after-intent: fm-project-mode.
 [ "$out" = "local-only off" ] || fail "after-intent (registered right after an intent line): expected 'local-only off', got '$out'"
 pass "a project entry registered right after another project's intent line is unaffected"
 
-err=$(run_mode intent 2>&1 >/dev/null) || true
+err=$(run_mode 'intent:' 2>&1 >/dev/null) || true
 case "$err" in
-  *'"intent" not in registry'*) : ;;
-  *) fail "the indented intent line's own text ('intent: ...') was mistaken for a registry entry: $err" ;;
+  *'"intent:" not in registry'*) : ;;
+  *) fail "the indented intent line's own leading token ('intent:') was mistaken for a registry entry: $err" ;;
 esac
-pass "the intent line's own leading word is never mistaken for a project name"
+pass "the intent line's own leading token is never mistaken for a project name"
 
 echo "ALL TESTS PASSED"
