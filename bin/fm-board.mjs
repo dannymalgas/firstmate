@@ -371,7 +371,43 @@ function buildNeedsYou(snapshot, entitlement) {
   const items = [];
   const backlog = snapshot.backlog?.records || [];
 
-  // 1. A live task's own open questions - answered directly through that
+  // 1. Durable captain holds that reached the queue (a decision or a
+  // hands-on job) - answered without needing the originating task to still
+  // be live (section 6.3, "Resolve a queued captain decision" / "Mark a
+  // hands-on job done").
+  //
+  // These are built FIRST so step 2 can see which origin/key identities they
+  // already cover: a hold and the status line that raised it are two records
+  // of one job, and only the actionable card belongs on the board.
+  const heldIdentities = new Set();
+  const identity = (originId, key) => `${originId} ${key}`;
+  for (const record of backlog) {
+    if (!record.captain_actionable) continue;
+    const split = splitHoldId(record.id);
+    if (!split) continue; // an unrecognized hold identity is skipped, never guessed at
+    // A finished dependent keeps its blocked-by edge in the backlog forever,
+    // but fm-decision-hold.sh refuses to route a decision to work that is
+    // already done and writes nothing at all when it does. Offering only the
+    // work still waiting is what the guarded command accepts.
+    const routedTo = backlog
+      .filter((r) => (r.blocked_by_ids || []).includes(record.id) && r.state !== 'done')
+      .map((r) => ({ id: r.id, title: captainTitle(r.title) }));
+    const closePath = holdClosePath(record.body_lines);
+    heldIdentities.add(identity(split.originId, split.key));
+    items.push({
+      kind: closePath === 'attest' ? 'job' : 'decision',
+      title: captainTitle(record.title),
+      project: record.repo || null,
+      originId: split.originId,
+      decisionKey: split.key,
+      reason: record.hold_reason || captainTitle(record.title),
+      routedTo,
+      since: record.since,
+      waiting: waitingLabel(record.since, snapshot.generated),
+    });
+  }
+
+  // 2. A live task's own open questions - answered directly through that
   // task, so it must still be live (present in tasks[]) to receive the
   // message (section 6.3, "Answer a question").
   //
@@ -398,49 +434,27 @@ function buildNeedsYou(snapshot, entitlement) {
       if (d.verb === 'needs-decision' || d.verb === 'blocked') {
         items.push({ kind: 'question', ...base });
       } else if (d.verb === 'needs-captain-action') {
-        // A hands-on job the captain has to do, seen in the status stream
-        // before firstmate has registered the durable hold that closes it.
-        // During that window there is no hold identity to attest against, so
-        // this card carries NO control: a free-text send would misrepresent
-        // what closes it, and an attest button would fail against a hold that
-        // does not exist yet. It still occupies a Needs-you slot, which is the
-        // whole point - the reassurance is withheld the ordinary way, and the
-        // card becomes a tappable "Hands-on job" once the hold is registered
-        // and step 2 below picks it up.
-        items.push({ kind: 'pending-captain-action', ...base });
+        // A hands-on job the captain has to do, raised in the status stream.
+        // The status line stays open until the backlog owner appends the
+        // `captain-held` transfer line, which fm-decision-hold.sh writes in
+        // `complete`, not in `hold` - so from the moment the hold is
+        // registered this line and step 1's hold describe the same job. Step
+        // 1's card is the one that can actually close it, so it wins: this
+        // placeholder renders only while no hold with the same origin/key
+        // exists yet.
+        //
+        // In that window there is nothing to attest against, so the card
+        // carries NO control - a free-text send would misrepresent what closes
+        // it, and an attest button would fail against a hold that does not
+        // exist. It still occupies a Needs-you slot, which is the point: the
+        // reassurance is withheld the ordinary way.
+        if (!heldIdentities.has(identity(task.id, d.key))) {
+          items.push({ kind: 'pending-captain-action', ...base });
+        }
       } else {
         entitlement.deny(`There is something waiting on you in “${captainTitle(task.backlog?.title)}” that the board does not know how to show yet.`);
       }
     }
-  }
-
-  // 2. Durable captain holds that reached the queue (a decision or a
-  // hands-on job) - answered without needing the originating task to still
-  // be live (section 6.3, "Resolve a queued captain decision" / "Mark a
-  // hands-on job done").
-  for (const record of backlog) {
-    if (!record.captain_actionable) continue;
-    const split = splitHoldId(record.id);
-    if (!split) continue; // an unrecognized hold identity is skipped, never guessed at
-    // A finished dependent keeps its blocked-by edge in the backlog forever,
-    // but fm-decision-hold.sh refuses to route a decision to work that is
-    // already done and writes nothing at all when it does. Offering only the
-    // work still waiting is what the guarded command accepts.
-    const routedTo = backlog
-      .filter((r) => (r.blocked_by_ids || []).includes(record.id) && r.state !== 'done')
-      .map((r) => ({ id: r.id, title: captainTitle(r.title) }));
-    const closePath = holdClosePath(record.body_lines);
-    items.push({
-      kind: closePath === 'attest' ? 'job' : 'decision',
-      title: captainTitle(record.title),
-      project: record.repo || null,
-      originId: split.originId,
-      decisionKey: split.key,
-      reason: record.hold_reason || captainTitle(record.title),
-      routedTo,
-      since: record.since,
-      waiting: waitingLabel(record.since, snapshot.generated),
-    });
   }
 
   // 3. A PR still sitting in flight, waiting on the captain's approval -

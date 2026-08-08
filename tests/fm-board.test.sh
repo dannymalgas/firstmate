@@ -508,12 +508,37 @@ test_unplaceable_work_is_disclosed_not_dropped() {
   pass "live work with no project is disclosed as a row and a reason, never dropped"
 }
 
+# Registering the durable hold does NOT close the status line that raised it -
+# fm-decision-hold.sh writes the `captain-held` transfer line in `complete`,
+# never in `hold` - so both records describe the same job for as long as that
+# handoff is outstanding. Only the card that can actually close it belongs on
+# the board; two rows for one job, one of them inert, is the board arguing with
+# itself about whether the captain has anything to do.
+test_the_durable_hold_card_replaces_the_placeholder() {
+  local out
+  FM_HOME="$HOME_DIR" PATH="$FAKEBIN:$PATH" "$ROOT/bin/fm-decision-hold.sh" hold board-task deploy \
+    --title "Flip the deploy toggle" --reason "the console switch is captain-only" \
+    --repo board-fixture --close-with attest >/dev/null \
+    || fail "could not register the durable hold the board is meant to defer to"
+  out=$(wait_for_board '[.needsYou[] | select(.kind == "job")] | length == 1') \
+    || fail "the durable hold must produce the actionable hands-on job card: $out"
+  printf '%s' "$out" | jq -e '
+    ([.needsYou[] | select(.kind == "pending-captain-action")] | length) == 0
+      and (.needsYou | length) == 1
+  ' >/dev/null || fail "the placeholder must give way to the durable card, leaving exactly one row: $out"
+  printf '%s' "$out" | jq -e '
+    .needsYou[0].originId == "board-task" and .needsYou[0].decisionKey == "deploy"
+  ' >/dev/null || fail "the surviving card must be the hold, addressed by origin and key: $out"
+  pass "a registered hold replaces the placeholder instead of doubling it"
+}
+
 test_auth_gates_reading
 test_project_rows_include_dormant_and_intent
 test_typed_answer_survives_the_page_refresh
 test_question_answer_path_closes_the_real_record
 test_failed_write_reports_honestly_without_internal_vocabulary
 test_a_hands_on_job_occupies_a_slot_before_its_hold_exists
+test_the_durable_hold_card_replaces_the_placeholder
 test_unplaceable_work_is_disclosed_not_dropped
 
 echo "ALL TESTS PASSED"
