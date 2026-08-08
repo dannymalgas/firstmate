@@ -5,7 +5,9 @@ This document records the deterministic mechanism, structured surfaces, and priv
 
 The same `hold` identity and lifecycle also carry a captain hands-on action - a worker declaring `needs-captain-action:` (owned by `bin/fm-classify-lib.sh`, see its header comment for the status-verb contract and `bin/fm-brief.sh`'s scaffold rule 7 for the standing per-task instruction) - through to a durable, teardown-surviving queue item, exactly like a captain decision.
 It diverges from a decision only at close: `resolve` records a written decision, `attest` records a done-attestation instead.
-`bin/fm-brief.sh`'s scaffold rule 7 is the trigger for both ship and scout workers: it hands the worker the exact `hold ... --close-with attest` command alongside the status line, because the status file and a PR body both disappear and only the backlog item survives.
+The worker never runs `hold` itself: `bin/fm-brief.sh`'s scaffold rule 7 is signal-only, because a crewmate's brief forbids writes outside its own worktree apart from its report and status file.
+Firstmate owns the backlog and registers the hold on its own side of that boundary when it reads the crew's `needs-captain-action` event, exactly as it already acts on `needs-decision` - see `AGENTS.md` section 10.
+That ownership split is what makes the item durable: the status file is deleted at teardown and a PR body scrolls away, so only the backlog item survives.
 
 ## Mechanism
 
@@ -159,7 +161,8 @@ $ git diff --check
 
 #### Review-round follow-up (2026-08-08)
 
-The close paths were consolidated into one `close_captain_hold` implementation with a recorded `Close path:` discriminator, `bin/fm-brief.sh`'s rule 7 gained the durable-hold trigger, and `needs-captain-action` was propagated to `bin/fm-crew-state.sh`'s verb map and staleness reconciliation and to `bin/fm-fleet-snapshot.sh`'s home-summary state classifier and parent-evidence reconciliation.
+The close paths were consolidated into one `close_captain_hold` implementation with a recorded `Close path:` discriminator, and `needs-captain-action` was propagated to `bin/fm-crew-state.sh`'s verb map and staleness reconciliation and to `bin/fm-fleet-snapshot.sh`'s home-summary state classifier and parent-evidence reconciliation.
+The durable-hold trigger sits on firstmate's side of the worktree boundary (`AGENTS.md` section 10) rather than in `bin/fm-brief.sh`'s rule 7, which stays signal-only.
 Rerun of the tests covering those files:
 
 ```text

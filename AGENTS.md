@@ -472,6 +472,7 @@ It tracks work items only, never agents; persistent secondmates never appear as 
 Work routed to a secondmate is recorded in that secondmate home's own backlog, not the main backlog.
 When a main-side thread such as a pending captain decision or relay reminder is worth durable tracking, file it as its own work item; use `tasks-axi hold <id> --reason "<reason>" --kind captain` for a captain-gated thread.
 Unresolved decisions discovered by investigations or visual reviews follow `decision-hold-lifecycle`, which owns their mandatory backlog lifecycle.
+A crew's `needs-captain-action` event is a signal, not a backlog write: the worker stays inside its worktree, and firstmate registers the durable captain-gated item itself with `bin/fm-decision-hold.sh hold <task-id> <slug> --close-with attest` in the home that owns the work, then closes it with that script's `attest` once the captain has acted; `docs/decision-hold-lifecycle.md` owns the mechanism.
 Update the backlog on every dispatch, completion, and decision for a work item.
 Re-evaluate queued work after every teardown and heartbeat, dispatching items only when dependencies and time gates have cleared.
 

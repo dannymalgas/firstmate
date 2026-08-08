@@ -383,16 +383,11 @@ test_captain_action_rule_in_ship_and_scout_scaffolds() {
       "$id ($mode): captain-action rule did not point at $doc"
     assert_grep "A project-side runbook may hold the steps too" "$brief" \
       "$id ($mode): captain-action rule dropped the project-side-runbook allowance"
-    # The durable half: a status line and a PR body both disappear, so the rule
-    # must hand the worker the exact command that creates the surviving queue item.
-    assert_grep "/bin/fm-decision-hold.sh' hold $id <slug>" "$brief" \
-      "$id ($mode): captain-action rule carries no durable-hold trigger"
-    assert_grep "FM_HOME=" "$brief" \
-      "$id ($mode): durable-hold trigger does not pin the owning home"
-    assert_grep "--close-with attest" "$brief" \
-      "$id ($mode): durable-hold trigger does not record the attest close path"
-    assert_grep "This is mandatory, not optional" "$brief" \
-      "$id ($mode): durable-hold trigger reads as optional"
+    # Signal-only: rule 2's worktree boundary is load-bearing, so the rule must
+    # never hand the worker a backlog-mutating command. Firstmate owns the
+    # backlog and registers the durable captain hold on its own side.
+    assert_no_grep "fm-decision-hold.sh" "$brief" \
+      "$id ($mode): captain-action rule tells the worker to mutate the backlog from its worktree"
     assert_grep "8. Never stop, restart, or update the shared \`no-mistakes\` daemon" "$brief" \
       "$id ($mode): the no-mistakes daemon rule was not renumbered to 8 after inserting rule 7"
   done
@@ -406,10 +401,10 @@ test_captain_action_rule_in_ship_and_scout_scaffolds() {
     "scout: States line does not list needs-captain-action"
   assert_grep "Put the full ordered steps in this report under a \`## Captain action\` heading" "$brief" \
     "scout: captain-action rule did not point at this report"
-  assert_grep "/bin/fm-decision-hold.sh' hold $id <slug>" "$brief" \
-    "scout: captain-action rule carries no durable-hold trigger"
-  assert_grep "--close-with attest" "$brief" \
-    "scout: durable-hold trigger does not record the attest close path"
+  # The scout brief still loads decision-hold-lifecycle from its Definition of
+  # done, so its only fm-decision-hold.sh mention must stay there, never in rule 7.
+  assert_no_grep "fm-decision-hold.sh hold" "$brief" \
+    "scout: captain-action rule tells the worker to mutate the backlog from its worktree"
   assert_grep "8. Never stop, restart, or update the shared \`no-mistakes\` daemon" "$brief" \
     "scout: the no-mistakes daemon rule was not renumbered to 8 after inserting rule 7"
 
