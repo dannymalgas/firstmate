@@ -37,7 +37,8 @@ A terminal `done:`/`failed:` line from a single-owner task retires a still-open 
 It does not retire a `needs-captain-action`: rule 7 instructs that worker to keep working and finish while the captain has not yet acted, so a terminal line proves nothing about the captain.
 A captain action is discharged by handoff instead, and that handoff belongs to whoever owns the backlog rather than to the worker.
 So `complete` and `verify` treat a still-open captain action as already discharged: they never demand it in the reviewed inventory and never require a hold for it.
-That is a boundary rather than leniency - both commands run for the crew, which the same policy forbids from registering the item, so demanding one there would stall a scout at its own definition of done with no supported way through.
+That is a boundary rather than leniency - both commands run for the crew, which the same policy forbids from registering an action item, so demanding one there would stall a scout at its own definition of done with no supported way through.
+The discharge is scoped to captain actions alone: an open `needs-decision` is still demanded in the inventory and still requires a durable hold the crew registers itself, exactly as before this feature.
 Naming an action key in `complete` stays the backlog owner's way to write the transfer line once its hold is durable, and one shared row filter splits the fold for the two readers so they cannot disagree about which rows are captain actions.
 
 Scout teardown calls the script's read-only `verify` subcommand after checking for the report and before removing any source state.

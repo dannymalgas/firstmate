@@ -27,9 +27,10 @@ Using the wrong command is refused loudly rather than silently accepted; the ref
 
 Every unresolved decision that belongs to the captain and is discovered while producing, reading, presenting, or ending an investigation or visual review must become a structured captain-held work item in the authoritative backlog of the home that owns the originating work before that work or review may be treated as complete.
 Every captain hands-on action a crew signals with a `needs-captain-action [key=<slug>]` status line must become that same structured work item, under the key the crew used, before that task is torn down.
-The crew never registers it: a crewmate brief forbids writes outside its own worktree, so the status line is a signal and the agent that owns the backlog creates the item on its own side of that boundary, using the same key.
-This policy therefore has two readers, and the operating sequence below is the backlog-owning agent's.
-A crew loading this skill to complete its own investigation runs the completion command and nothing else: an action it merely signalled is already discharged at that gate, which neither demands it in the inventory nor requires a hold for it, so a crew never stalls waiting for an item it is not allowed to create. Teardown is where a missing item is caught, on the side that can create one.
+The crew never registers that action item: a crewmate brief forbids writes outside its own worktree, so its `needs-captain-action` line is a signal and the agent that owns the backlog creates the item on its own side of that boundary, using the same key.
+That exemption covers a signalled action and nothing else.
+A crew completing its own investigation or visual review still registers a hold for every unresolved captain DECISION it found, exactly as it did before captain actions existed; the completion gate still checks that, and nothing here relaxes it.
+For a signalled action, and only for one, the crew's completion gate treats the row as already discharged - it neither demands the key in the inventory nor requires a hold for it - so a crew never stalls waiting for an item it is not allowed to create. Teardown is where a missing action item is caught, on the side that can create one.
 The agent performs the semantic inventory because scripts must not infer decisions from report prose, visual-review artifacts, terminal output, or chat.
 Give each distinct unresolved decision a stable privacy-safe key, register it through `bin/fm-decision-hold.sh hold`, and use the same key on retry so registration is idempotent while different decisions retain different durable identities.
 After inventorying the whole report and review surface, run `bin/fm-decision-hold.sh complete` with every unresolved key, or with `--none` only when the reviewed surface contains no unresolved captain decision.
@@ -44,11 +45,12 @@ Bearings reads the resulting structured state and must never compensate by scrap
 
 ## Operating sequence
 
-This sequence is the backlog-owning agent's. A crew completing its own work does step 1, step 2 for its own decisions only, and step 4.
+Steps 1-4 belong to whoever completes the work, crew or backlog owner. Steps 5-8 are the backlog owner's.
+The crew's one exemption is a `needs-captain-action` it signalled: it skips step 3 for that key and never names it in step 4. Its own decisions run all four steps unchanged.
 
 1. Read the complete investigation result and complete the visual review before declaring either complete.
-2. Inventory only genuine unresolved choices that require the captain, plus any hands-on action a crew signalled with `needs-captain-action`.
-3. For each item, choose a stable key - reusing the crew's own `[key=<slug>]` for a signalled action - and use the script's `hold` command with a concise title, reason, and repository, adding `--close-with attest` for a hands-on action.
+2. Inventory only genuine unresolved choices that require the captain, plus - as the backlog owner - any hands-on action a crew signalled with `needs-captain-action`.
+3. For each item, choose a stable key - reusing the crew's own `[key=<slug>]` for a signalled action - and use the script's `hold` command with a concise title, reason, and repository, adding `--close-with attest` for a hands-on action. A crew runs this for each of its own decisions and only skips it for an action it signalled, which is the backlog owner's to register.
 4. Run the script's `complete` command with the full inventory of keys for that pass, including every action key you registered in step 3. This is not optional bookkeeping: naming an action key is what writes the `captain-held` transfer line that hands the live status copy over to the durable item, so skipping it leaves the same Captain's Call item surfacing twice until teardown deletes the status log. A crew names only its own decision keys, or `--none`; it must not name an action key, because that asserts a durable hold it did not create.
 5. Relay the items to the captain from Bearings' Captain's Call section under `AGENTS.md` section 9 - decisions as decisions, hands-on actions as the concrete thing to do; do not use the word hold in captain chat.
 6. After the captain decides or acts, record any dependent work with normal tasks-axi commands and block it by the hold identity.
