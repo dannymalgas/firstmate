@@ -380,7 +380,7 @@ function buildNeedsYou(snapshot, entitlement) {
   // already cover: a hold and the status line that raised it are two records
   // of one item, and only the actionable card belongs on the board.
   const heldIdentities = new Set();
-  const identity = (originId, key) => `${originId} ${key}`;
+  const identity = (originId, key) => `${originId}\0${key}`;
   for (const record of backlog) {
     if (!record.captain_actionable) continue;
     const split = splitHoldId(record.id);
@@ -543,17 +543,24 @@ function buildProjectRows(snapshot, needsYouTaskIds, entitlement) {
 
   const rows = [...byName.values()].map((row) => {
     const dormant = row.tasks.length === 0;
+    // The summary is also carried as its two parts, because on a phone the row
+    // is too narrow to show all of it: the word is what the row exists to say
+    // (spec 5.2), so the title is the half allowed to truncate, never the word.
+    const lead = dormant
+      ? 'Nothing running'
+      : row.tasks.length === 1
+        ? row.tasks[0].title
+        : `${row.tasks.length} in progress`;
+    const word = row.tasks.length === 1 ? row.tasks[0].word : null;
     return {
       name: row.name,
       description: row.description,
       intent: row.intent,
       unregistered: !!row.unregistered,
       dormant,
-      summary: dormant
-        ? 'Nothing running'
-        : row.tasks.length === 1
-          ? `${row.tasks[0].title} — ${row.tasks[0].word}`
-          : `${row.tasks.length} in progress`,
+      summaryLead: lead,
+      summaryWord: word,
+      summary: word ? `${lead} — ${word}` : lead,
       tasks: row.tasks,
     };
   });
@@ -948,9 +955,27 @@ textarea { width: 100%; min-height: 72px; font: inherit; border: 1px solid var(-
   padding: 10px; background: var(--bg); color: var(--ink); margin-top: 8px; }
 .projrow { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 4px; border-bottom: 1px solid var(--line); gap: 10px; }
 .projrow.dormant { opacity: 0.55; }
+/* Phone width is a day-one target, and at 390px a long one-task summary would
+   otherwise take whatever width it wants and starve this column, wrapping the
+   project's own name mid-word. The name/intent column takes the flexible half
+   and the summary is capped, so both stay readable. */
+.projrow .info { flex: 1; min-width: 0; }
 .projrow .name { font-weight: 600; }
 .projrow .intent { color: var(--muted); font-size: 0.85rem; display: block; }
-.projrow .summary { font-size: 0.9rem; text-align: right; white-space: nowrap; }
+.projrow .summary { font-size: 0.9rem; text-align: right; white-space: nowrap;
+  flex: 0 1 auto; min-width: 0; max-width: 55%; display: flex; justify-content: flex-end; overflow: hidden; }
+/* Whatever room is short comes out of the title; the six-word status never
+   shrinks and never ellipsizes away. */
+.projrow .summary .what { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.projrow .summary .word { flex: 0 0 auto; margin-left: 0.35em; }
+.projrow .summary .word::before { content: '—'; margin-right: 0.35em; }
+/* At phone width the two columns cannot both be read, so the summary takes its
+   own line under the name rather than being squeezed down to an ellipsis. */
+@media (max-width: 520px) {
+  .projrow { flex-wrap: wrap; }
+  .projrow .info { flex-basis: 100%; }
+  .projrow .summary { flex-basis: 100%; max-width: 100%; justify-content: flex-start; text-align: left; }
+}
 .word-Needs.you { color: var(--accent); font-weight: 600; }
 .strip { font-size: 0.88rem; color: var(--muted); }
 .strip div { padding: 4px 0; border-bottom: 1px dashed var(--line); }
@@ -1211,8 +1236,8 @@ function renderProjects(rows) {
   const el = document.getElementById('projects');
   el.innerHTML = rows.map((r) => \`
     <div class="projrow \${r.dormant ? 'dormant' : ''}">
-      <div><span class="name">\${esc(r.name)}</span>\${r.intent ? '<span class="intent">' + esc(r.intent) + '</span>' : ''}</div>
-      <div class="summary">\${esc(r.summary)}</div>
+      <div class="info"><span class="name">\${esc(r.name)}</span>\${r.intent ? '<span class="intent">' + esc(r.intent) + '</span>' : ''}</div>
+      <div class="summary"><span class="what">\${esc(r.summaryLead)}</span>\${r.summaryWord ? '<span class="word">' + esc(r.summaryWord) + '</span>' : ''}</div>
     </div>\`).join('');
 }
 
