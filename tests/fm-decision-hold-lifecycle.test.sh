@@ -550,6 +550,157 @@ test_resolve_matches_quoted_blocked_by_edges() {
   pass "resolve matches first/middle/last in quoted blocked_by and rejects a genuinely absent id"
 }
 
+# Captain hands-on actions (needs-captain-action:) share the exact hold/backlog
+# identity and persistence mechanics as captain decisions (mirroring hold --kind
+# captain per AGENTS.md/#4-#12) and diverge only at close: attest takes a
+# one-line --attestation instead of a --decision-file, and --routed-to is
+# optional since a captain action frequently has nothing else in the backlog
+# waiting on it. The load-bearing property, per the originating request, is that
+# the queue item outlives bin/fm-teardown.sh deleting state/<id>.status/.meta.
+test_captain_action_hold_survives_origin_teardown() {
+  local home id hold show
+  home=$(make_home captain-action-survives-teardown)
+  id=sample-deploy-checklist
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Deploy sample checklist" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create origin backlog fixture"
+  write_origin_meta "$home" "$id"
+  cat > "$home/state/$id.status" <<'EOF'
+needs-captain-action [key=railway-env]: set RAILWAY_TOKEN in the Railway console; steps in this report under "## Captain action"
+done: report complete
+EOF
+  cat > "$home/data/$id/report.md" <<'EOF'
+# Sample deploy checklist
+
+## Captain action
+1. Open the Railway console.
+2. Set RAILWAY_TOKEN under Variables.
+3. Redeploy the service.
+EOF
+
+  hold=$(run_decisions "$home" hold "$id" railway-env \
+    --title "Set RAILWAY_TOKEN in Railway" --reason "captain must set the token in the console" --repo sample) \
+    || fail "could not register captain-action hold"
+  [ "$hold" = "$id-decision-railway-env" ] || fail "captain-action hold identity was not deterministic: $hold"
+  run_decisions "$home" complete "$id" railway-env >/dev/null \
+    || fail "shared completion gate failed for a captain-action inventory"
+
+  assert_present "$home/state/$id.status" "fixture status file must exist before teardown"
+  run_teardown "$home" "$id" >/dev/null 2> "$home/captain-action-teardown.err" \
+    || fail "reviewed captain-action teardown failed: $(cat "$home/captain-action-teardown.err")"
+
+  [ ! -e "$home/state/$id.status" ] \
+    || fail "teardown did not remove the origin status file as expected (test premise broken)"
+  [ ! -e "$home/state/$id.meta" ] \
+    || fail "teardown did not remove the origin metadata as expected (test premise broken)"
+
+  show=$(tasks_in "$home" show "$hold" --full) \
+    || fail "the captain-action queue item did not survive origin teardown"
+  assert_contains "$show" "state: queued" "the captain-action queue item was not still queued after teardown"
+  assert_contains "$show" "held: yes" "the captain-action queue item was no longer held after teardown"
+  assert_contains "$show" "kind: captain" "the captain-action queue item lost its captain kind after teardown"
+
+  pass "a needs-captain-action queue item survives fm-teardown.sh of its originating task"
+}
+
+test_attest_closes_captain_action_with_no_routed_work() {
+  local home id hold show
+  home=$(make_home captain-action-attest)
+  id=sample-vapid-keys
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Generate sample VAPID keys" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create origin backlog fixture"
+  write_origin_meta "$home" "$id"
+  printf 'needs-captain-action [key=vapid]: generate VAPID keys and add them as a repo secret\n' \
+    > "$home/state/$id.status"
+  printf '# Sample VAPID keys\n\n## Captain action\nGenerate VAPID keys with web-push and add them as SAMPLE_VAPID_PUBLIC/SAMPLE_VAPID_PRIVATE repo secrets.\n' \
+    > "$home/data/$id/report.md"
+
+  hold=$(run_decisions "$home" hold "$id" vapid \
+    --title "Generate sample VAPID keys" --reason "captain must generate and store the VAPID keys" --repo sample) \
+    || fail "could not register captain-action hold"
+
+  # A decision-shaped resolve must be refused: "I clicked the button" is not a
+  # decision, and resolve requires --decision-file and at least one --routed-to.
+  if run_decisions "$home" resolve "$id" vapid --routed-to nonexistent \
+    > "$home/wrong-command.out" 2> "$home/wrong-command.err"; then
+    fail "resolve accepted a captain-action hold with no decision file"
+  fi
+
+  # attest with no routed-to succeeds - a captain action frequently has nothing
+  # else in the backlog waiting on it.
+  run_decisions "$home" attest "$id" vapid --attestation "generated the keys and added them as repo secrets" >/dev/null \
+    || fail "attest without routed-to failed"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "state: done" "attested captain-action hold did not close"
+  assert_contains "$show" "Attestation recorded by fm-decision-hold" "attested hold lost its attestation record"
+
+  # Idempotent retry with the exact same attestation succeeds.
+  run_decisions "$home" attest "$id" vapid --attestation "generated the keys and added them as repo secrets" >/dev/null \
+    || fail "identical attest retry was not idempotent"
+
+  # A changed attestation on an already-closed hold is rejected.
+  if run_decisions "$home" attest "$id" vapid --attestation "did something else entirely" \
+    > "$home/drifted-attest.out" 2> "$home/drifted-attest.err"; then
+    fail "attest retry accepted a different attestation text"
+  fi
+  pass "attest closes a captain-action hold with no routed work, and retries are idempotent but drift-rejecting"
+}
+
+test_attest_partial_failure_leaves_hold_open_and_retry_recovers() {
+  local home id hold show
+  home=$(make_home captain-action-partial-attest)
+  id=sample-sentry-dsn
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Wire sample Sentry alerts" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create origin backlog fixture"
+  write_origin_meta "$home" "$id"
+  printf 'needs-captain-action [key=sentry-dsn]: create the Sentry project and add SAMPLE_SENTRY_DSN as a repo secret\n' \
+    > "$home/state/$id.status"
+  printf '# Sample Sentry alerts\n\n## Captain action\nCreate a Sentry project and add its DSN as SAMPLE_SENTRY_DSN.\n' \
+    > "$home/data/$id/report.md"
+
+  hold=$(run_decisions "$home" hold "$id" sentry-dsn \
+    --title "Create the sample Sentry project" --reason "captain must create the project and store its DSN" --repo sample) \
+    || fail "could not register captain-action hold"
+
+  tasks_in "$home" add sample-sentry-webhook "Wire the sample Sentry webhook" --kind ship --repo sample >/dev/null \
+    || fail "could not create dependent work fixture"
+  tasks_in "$home" block sample-sentry-webhook --by "$hold" >/dev/null \
+    || fail "could not route dependent work behind the captain-action hold"
+
+  cat > "$home/fakebin/tasks-axi" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = unblock ] && [ "${2:-}" = sample-sentry-webhook ] \
+  && [ ! -f "$FM_HOME/unblock-failed-once" ]; then
+  : > "$FM_HOME/unblock-failed-once"
+  exit 1
+fi
+exec "$REAL_TASKS_AXI" "$@"
+EOF
+  chmod +x "$home/fakebin/tasks-axi"
+
+  if run_decisions "$home" attest "$id" sentry-dsn --attestation "created the project and stored the DSN" \
+    --routed-to sample-sentry-webhook > "$home/partial-attest.out" 2> "$home/partial-attest.err"; then
+    fail "attest succeeded despite a failed dependency-edge clear"
+  fi
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "state: queued" "a partial attest failure closed the hold"
+  assert_contains "$show" "held: yes" "a partial attest failure released the hold"
+  show=$(tasks_in "$home" show sample-sentry-webhook --full)
+  assert_contains "$show" "blocked: yes" "a partial attest failure released the dependent before the hold recorded it"
+
+  run_decisions "$home" attest "$id" sentry-dsn --attestation "created the project and stored the DSN" \
+    --routed-to sample-sentry-webhook >/dev/null \
+    || fail "could not resume and complete a partially-failed attest"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "state: done" "resumed attest did not close the hold"
+  show=$(tasks_in "$home" show sample-sentry-webhook --full)
+  assert_contains "$show" "blocked: no" "resumed attest did not release the routed dependent"
+
+  pass "attest fails safely on a partial dependency-edge failure and recovers cleanly on retry"
+}
+
 test_uninventoried_report_decision_refuses_completion
 
 test_scout_teardown_always_requires_inventory_verification
@@ -560,3 +711,6 @@ test_none_inventory_and_resolved_prose_do_not_create_holds
 test_terminal_single_owner_status_decision_does_not_block_empty_inventory
 test_secondmate_hold_stays_in_authoritative_home
 test_resolve_matches_quoted_blocked_by_edges
+test_captain_action_hold_survives_origin_teardown
+test_attest_closes_captain_action_with_no_routed_work
+test_attest_partial_failure_leaves_hold_open_and_retry_recovers

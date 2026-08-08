@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
-# fm-decision-hold.sh - deterministic mechanics for durable captain decisions.
+# fm-decision-hold.sh - deterministic mechanics for durable captain decisions and
+# captain hands-on actions.
 #
 # The semantic policy is owned once by
 # .agents/skills/decision-hold-lifecycle/SKILL.md. This script never reads report,
-# visual-review, chat, or terminal prose to guess whether a decision exists.
-# The invoking agent inventories unresolved decisions, assigns stable keys, and
-# routes dependent work. This script supplies deterministic identities, creates
-# and verifies structured tasks-axi captain holds, records completion attestation
-# in the originating task's metadata, and closes a hold only after a durable
-# decision record has been linked to existing dependent work.
+# visual-review, chat, or terminal prose to guess whether a decision or action
+# exists. The invoking agent inventories unresolved decisions/actions, assigns
+# stable keys, and routes dependent work. This script supplies deterministic
+# identities, creates and verifies structured tasks-axi captain holds, records
+# completion attestation in the originating task's metadata, and closes a hold
+# only after a durable decision or attestation record has been linked to existing
+# dependent work.
 #
-# A hold identity is <origin-id>-decision-<decision-key>. Origin ids and decision
-# keys must already be privacy-safe slugs. Repeating `hold` with the same identity
-# is idempotent. A different decision key creates a different backlog identity.
-# All backlog mutations run in the active FM_HOME, which keeps main-home and
-# secondmate-home ownership aligned with the work that discovered the decision.
+# A hold identity is <origin-id>-decision-<decision-key>, shared by both a captain
+# decision (needs-decision:) and a captain hands-on action (needs-captain-action:)
+# raised by that origin - both are `kind captain` / `hold_kind captain` tasks-axi
+# holds, and `hold` is the same command for either. They diverge only in how they
+# close: a decision closes with `resolve` (a written decision), an action closes
+# with `attest` (a done-attestation - "I clicked the button" is not a decision).
+# Origin ids and decision/action keys must already be privacy-safe slugs.
+# Repeating `hold` with the same identity is idempotent. A different key creates a
+# different backlog identity. All backlog mutations run in the active FM_HOME,
+# which keeps main-home and secondmate-home ownership aligned with the work that
+# discovered the decision or action.
 #
 # Usage:
 #   fm-decision-hold.sh id <origin-id> <decision-key>
@@ -24,19 +32,33 @@
 #   fm-decision-hold.sh verify <origin-id>
 #   fm-decision-hold.sh resolve <origin-id> <decision-key> \
 #     --decision-file <path> --routed-to <task-id> [--routed-to <task-id>...]
+#   fm-decision-hold.sh attest <origin-id> <decision-key> \
+#     --attestation <text> [--routed-to <task-id> ...]
 #
 # `complete` is the shared investigation and visual-review completion gate.
 # `--none` is an explicit semantic attestation that the just-reviewed surface has
-# no unresolved captain decision. Later review passes may add keys; a live task's
-# metadata inventory is unioned idempotently. A post-teardown visual review can
-# complete against the surviving report and holds without recreating task state.
-# `verify` is read-only and is called by scout teardown so teardown cannot erase a
-# source before this gate has succeeded.
+# no unresolved captain decision or action. Later review passes may add keys; a
+# live task's metadata inventory is unioned idempotently. A post-teardown visual
+# review can complete against the surviving report and holds without recreating
+# task state. `verify` is read-only and is called by scout teardown so teardown
+# cannot erase a source before this gate has succeeded.
 #
 # `resolve` requires every --routed-to task to exist and to be blocked by the hold.
 # It writes the captain decision and routed identities into the hold body, clears
 # those dependency edges, and only then marks the hold Done. A failure before the
 # final step leaves the captain hold open.
+#
+# `attest` is `resolve`'s sibling for a captain hands-on action: it takes a
+# one-line --attestation instead of a --decision-file (no decision text exists to
+# hash and store), and --routed-to is optional rather than required, because a
+# captain action frequently has no dependent task waiting on it. When routed tasks
+# are given, it clears their dependency edges exactly like `resolve`. It writes the
+# attestation and routed identities into the hold body and only then marks the
+# hold Done. A failure before the final step leaves the hold open, same as
+# `resolve`. Both commands are idempotent retries: repeating the exact same
+# decision/attestation text and routed set against an already-closed hold succeeds
+# without duplicating the write; a changed decision, attestation, or routed set
+# against an already-closed hold is rejected.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -184,6 +206,20 @@ verify_hold_resolved() {  # <hold-id>
   return 1
 }
 
+verify_hold_attested() {  # <hold-id>
+  local id=$1 show state kind body
+  show=$(task_show "$id") || return 1
+  state=$(show_field "$show" state)
+  kind=$(show_field "$show" kind)
+  body=$(show_field "$show" body)
+  [ "$state" = "done" ] || return 1
+  [ "$kind" = captain ] || return 1
+  case "$body" in
+    *"Attestation recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
+  esac
+  return 1
+}
+
 verify_hold_durable() {  # <hold-id>
   local id=$1 show state held kind hold_kind body
   show=$(task_show "$id") || fail "captain decision $id is absent from $FM_HOME/data/backlog.md"
@@ -198,6 +234,7 @@ verify_hold_durable() {  # <hold-id>
   if [ "$state" = "done" ] && [ "$kind" = captain ]; then
     case "$body" in
       *"Resolution recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
+      *"Attestation recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
     esac
   fi
   fail "captain decision $id is neither actively held nor durably resolved"
@@ -219,6 +256,26 @@ verify_resolution_identity() {
   recorded_routes=${resolution_fields%%\\n*}
   [ "$recorded_digest" = "$decision_digest" ] \
     || fail "captain hold $id records a different captain decision"
+  [ "$recorded_routes" = "$routed_csv" ] \
+    || fail "captain hold $id records different routed work"
+}
+
+verify_attestation_identity() {
+  local id=$1 hold_body=$2 attestation_digest=$3 routed_csv=$4 resolution_prefix resolution_fields recorded_digest recorded_routes
+  resolution_prefix='"Attestation recorded by fm-decision-hold.\nAttestation digest: '
+  case "$hold_body" in
+    "$resolution_prefix"*) resolution_fields=${hold_body#"$resolution_prefix"} ;;
+    *) fail "captain hold $id has no retry identity record" ;;
+  esac
+  case "$resolution_fields" in
+    *'\nRouted identities: '*'\n\nCaptain attestation:'*) : ;;
+    *) fail "captain hold $id has an invalid retry identity record" ;;
+  esac
+  recorded_digest=${resolution_fields%%\\n*}
+  resolution_fields=${resolution_fields#*\\nRouted identities: }
+  recorded_routes=${resolution_fields%%\\n*}
+  [ "$recorded_digest" = "$attestation_digest" ] \
+    || fail "captain hold $id records a different captain attestation"
   [ "$recorded_routes" = "$routed_csv" ] \
     || fail "captain hold $id records different routed work"
 }
@@ -453,12 +510,96 @@ command_resolve() {
   printf 'resolved: %s -> %s\n' "$id" "$routed"
 }
 
+command_attest() {
+  local origin=${1:-} key=${2:-} attestation='' id='' body='' routed='' routed_csv='' dep show blocked state hold_show hold_body attestation_digest='' attestation_recorded=0
+  [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --attestation) shift; attestation=${1:-} ;;
+      --routed-to) shift; validate_slug routed-task "${1:-}"; routed="${routed}${routed:+ }${1:-}" ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug origin-id "$origin"
+  validate_slug decision-key "$key"
+  validate_one_line attestation "$attestation"
+  case "$attestation" in *'('*|*')'*) fail "attestation must not contain parentheses (tasks-axi hold contract)" ;; esac
+  if [ -n "$routed" ]; then
+    routed=$(printf '%s\n' "$routed" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u | paste -sd' ' -)
+    routed_csv=$(printf '%s\n' "$routed" | tr ' ' ',')
+  fi
+  attestation_digest=$(sha256_text "$attestation")
+  require_tasks_axi
+  id=$(hold_id "$origin" "$key")
+  if verify_hold_attested "$id"; then
+    hold_show=$(task_show "$id")
+    hold_body=$(show_field "$hold_show" body)
+    verify_attestation_identity "$id" "$hold_body" "$attestation_digest" "$routed_csv"
+    printf 'attested: %s\n' "$id"
+    return 0
+  fi
+  verify_hold_active "$id"
+  hold_show=$(task_show "$id")
+  hold_body=$(show_field "$hold_show" body)
+  case "$hold_body" in
+    *"Attestation recorded by fm-decision-hold."*)
+      verify_attestation_identity "$id" "$hold_body" "$attestation_digest" "$routed_csv"
+      attestation_recorded=1
+      ;;
+  esac
+
+  for dep in $routed; do
+    show=$(task_show "$dep") || fail "routed task $dep does not exist in the active home"
+    state=$(show_field "$show" state)
+    [ "$state" != "done" ] || [ "$attestation_recorded" = 1 ] \
+      || fail "routed task $dep is already done"
+    # tasks-axi quotes multi-entry blocked_by as "a,b,c"; strip so edge ids match.
+    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
+    blocked=${blocked#\"}
+    blocked=${blocked%\"}
+    case ",$blocked," in
+      *",$id,"*) : ;;
+      *)
+        case "$hold_body" in
+          *"Attestation recorded by fm-decision-hold."*"- $dep"*) : ;;
+          *) fail "routed task $dep is not durably blocked by $id" ;;
+        esac
+        ;;
+    esac
+  done
+
+  body=$(printf 'Attestation recorded by fm-decision-hold.\nAttestation digest: %s\nRouted identities: %s\n\nCaptain attestation:\n%s\n\nRouted work:\n' "$attestation_digest" "$routed_csv" "$attestation")
+  for dep in $routed; do
+    body="${body}- ${dep}"$'\n'
+  done
+  tasks_axi update "$id" --body "$body" >/dev/null \
+    || fail "could not record the captain attestation on $id"
+  for dep in $routed; do
+    show=$(task_show "$dep") || fail "routed task $dep disappeared before routing"
+    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
+    blocked=${blocked#\"}
+    blocked=${blocked%\"}
+    case ",$blocked," in
+      *",$id,"*)
+        tasks_axi unblock "$dep" --by "$id" >/dev/null \
+          || fail "could not route the recorded attestation to $dep"
+        ;;
+    esac
+  done
+  tasks_axi "done" "$id" >/dev/null || fail "could not close attested captain hold $id"
+  verify_hold_attested "$id" || fail "captain hold $id did not retain its durable attestation record"
+  printf 'attested: %s%s\n' "$id" "${routed:+ -> $routed}"
+}
+
 case "${1:-}" in
   id) shift; command_id "$@" ;;
   hold) shift; command_hold "$@" ;;
   complete) shift; command_complete "$@" ;;
   verify) shift; command_verify "$@" ;;
   resolve) shift; command_resolve "$@" ;;
+  attest) shift; command_attest "$@" ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

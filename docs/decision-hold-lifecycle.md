@@ -3,13 +3,16 @@
 The normative policy is owned by `.agents/skills/decision-hold-lifecycle/SKILL.md` and is not restated here.
 This document records the deterministic mechanism, structured surfaces, and privacy-safe regression evidence.
 
+The same `hold` identity and lifecycle also carry a captain hands-on action - a worker declaring `needs-captain-action:` (owned by `bin/fm-classify-lib.sh`, see its header comment for the status-verb contract and `bin/fm-brief.sh`'s scaffold rule 7 for the standing per-task instruction) - through to a durable, teardown-surviving queue item, exactly like a captain decision.
+It diverges from a decision only at close: `resolve` records a written decision, `attest` records a done-attestation instead.
+
 ## Mechanism
 
-`bin/fm-decision-hold.sh` is the only lifecycle command for an investigation or visual review's unresolved captain decisions.
-The command runs tasks-axi in the active `FM_HOME`, so the existing backlog remains the only durable work database and a secondmate-owned decision stays in the secondmate home.
+`bin/fm-decision-hold.sh` is the only lifecycle command for an investigation or visual review's unresolved captain decisions, and for a worker's unresolved captain hands-on actions.
+The command runs tasks-axi in the active `FM_HOME`, so the existing backlog remains the only durable work database and a secondmate-owned decision or action stays in the secondmate home.
 It never reads report bodies, review artifacts, terminal output, or chat.
 
-The `hold` subcommand maps an originating work id and stable decision key to `<origin-id>-decision-<decision-key>`.
+The `hold` subcommand maps an originating work id and stable decision/action key to `<origin-id>-decision-<decision-key>` - one identity scheme shared by both, since both are `kind captain` / `hold_kind captain` tasks-axi holds and `hold` is the same command for either.
 It creates a kind `captain` backlog item when absent and invokes `tasks-axi hold <id> --reason <reason> --kind captain` on every retry.
 It rejects an identity collision, a changed title, and attempts to reopen an already resolved identity.
 
@@ -28,6 +31,12 @@ It records the decision digest and routed task identities as a retry identity in
 An exact retry can finish a partial routing operation, while a changed decision or routed-task set is rejected.
 A failed intermediate step leaves the hold open.
 
+The `attest` subcommand is `resolve`'s sibling for a captain hands-on action: a one-line `--attestation` takes the place of a `--decision-file` (there is no decision text to hash and store), and `--routed-to` is optional rather than required, because a captain action frequently has no dependent task waiting on it - when routed tasks are given, `attest` clears their dependency edges exactly like `resolve`.
+It records the attestation digest and routed task identities as the same shape of retry identity in the hold body, and marks the hold Done only after that write succeeds.
+An exact retry can finish a partial routing operation, while a changed attestation or routed-task set is rejected.
+A failed intermediate step leaves the hold open, same as `resolve`.
+`verify_hold_durable` (used by `complete`/`verify`) accepts either a resolved decision body or an attested action body as durable closure, so the shared investigation/visual-review completion gate and scout teardown's `verify` call work unchanged for either.
+
 ## Structured read surfaces
 
 `bin/fm-fleet-snapshot.sh` parses canonical tasks-axi `(hold: ...)` and `(hold-kind: captain)` metadata alongside existing backlog fields.
@@ -43,6 +52,7 @@ The projection remains read-only and does not inspect historical prose.
 Verification date: 2026-07-14.
 Additional quoted `blocked_by` regression verification date: 2026-07-17.
 Plural blocker-readiness and mixed-home projection verification date: 2026-07-22.
+Captain hands-on action (`needs-captain-action:`/`attest`) addition verification date: 2026-08-08.
 
 The focused end-to-end regression uses only synthetic `sample` identities and decision text.
 It begins with a completed investigation and visual review whose genuine unresolved choice exists only in the report.
@@ -88,4 +98,53 @@ $ git diff --check
 
 $ for test_script in tests/*.test.sh; do bash "$test_script"; done
 ALL 71 TEST SCRIPTS PASSED
+```
+
+### Captain hands-on action addition (2026-08-08)
+
+Scoped regression covering the `needs-captain-action`/`attest` addition: the new colocated test, every test file that exercises `bin/fm-classify-lib.sh`'s decision fold, `bin/fm-decision-hold.sh`, `bin/fm-brief.sh`'s scaffold, or `bin/fm-fleet-snapshot.sh`'s hint projection, plus lint and whitespace checks.
+Two unrelated pre-existing failures were confirmed present on the unmodified base (a herdr-adapter-preflight case in `fm-teardown.test.sh` and an SSHHIP-child case in `fm-bearings-snapshot.test.sh`, both environment-dependent on tooling not installed on the verifying machine) and are excluded below as out of this change's scope.
+
+```text
+$ bash tests/fm-classify-lib-captain-action.test.sh
+ok - needs-captain-action [key=...] opens a keyed entry that surfaces in OPEN DECISIONS
+ok - an explicit resolved [key=X] closes a needs-captain-action the same way it closes a decision
+ok - a captain-held transfer closes a needs-captain-action's live status copy, same as a decision
+ok - needs-decision and needs-captain-action under different keys open and close independently
+ok - status_is_captain_relevant and status_is_terminal_verb recognize needs-captain-action
+ok - needs-decision still opens and closes exactly as before
+ok - blocked still opens and closes exactly as before
+ok - paused: remains excluded from captain-relevant, unchanged by the needs-captain-action addition
+
+$ bash tests/fm-decision-hold-lifecycle.test.sh
+ok - report-only unresolved decision is reproduced and completion refuses before loss
+ok - non-forced scout teardown always requires durable inventory verification
+ok - captain holds are idempotent, distinct, teardown-safe, Bearings-visible, and durably routed before close
+ok - completion and verification validate origins before constructing paths
+ok - ended visual review follows the same decision-hold completion owner
+ok - resolved findings and decision-like prose do not create false holds
+ok - terminal single-owner stale status decisions do not block empty inventory
+ok - main-home and secondmate-home captain holds remain correctly routed
+ok - resolve matches first/middle/last in quoted blocked_by and rejects a genuinely absent id
+ok - a needs-captain-action queue item survives fm-teardown.sh of its originating task
+ok - attest closes a captain-action hold with no routed work, and retries are idempotent but drift-rejecting
+ok - attest fails safely on a partial dependency-edge failure and recovers cleanly on retry
+
+$ bash tests/fm-fleet-snapshot-view.test.sh
+ok - needs-captain-action flows into hints.open_decisions with no new snapshot field
+(plus all pre-existing rows unchanged)
+
+$ bash tests/fm-brief.test.sh
+ok - fm-brief.sh: ship and scout scaffolds carry the standing needs-captain-action rule, per-mode pointer included
+ok - fm-brief.sh: custom pause verb renders in every scaffold
+(plus all pre-existing rows unchanged)
+
+$ bash tests/fm-watch-triage.test.sh
+(full pass in isolated reruns both with and without this change; one intermittent failure on the same real-tmux-poll timing case reproduced identically before and after, so it is a pre-existing flake, not a regression)
+
+$ bin/fm-lint.sh
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+
+$ git diff --check
+(no output)
 ```
