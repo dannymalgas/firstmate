@@ -28,6 +28,8 @@ Using the wrong command is refused loudly rather than silently accepted; the ref
 Every unresolved decision that belongs to the captain and is discovered while producing, reading, presenting, or ending an investigation or visual review must become a structured captain-held work item in the authoritative backlog of the home that owns the originating work before that work or review may be treated as complete.
 Every captain hands-on action a crew signals with a `needs-captain-action [key=<slug>]` status line must become that same structured work item, under the key the crew used, before that task is torn down.
 The crew never registers it: a crewmate brief forbids writes outside its own worktree, so the status line is a signal and the agent that owns the backlog creates the item on its own side of that boundary, using the same key.
+This policy therefore has two readers, and the operating sequence below is the backlog-owning agent's.
+A crew loading this skill to complete its own investigation runs the completion command and nothing else: an action it merely signalled is already discharged at that gate, which neither demands it in the inventory nor requires a hold for it, so a crew never stalls waiting for an item it is not allowed to create. Teardown is where a missing item is caught, on the side that can create one.
 The agent performs the semantic inventory because scripts must not infer decisions from report prose, visual-review artifacts, terminal output, or chat.
 Give each distinct unresolved decision a stable privacy-safe key, register it through `bin/fm-decision-hold.sh hold`, and use the same key on retry so registration is idempotent while different decisions retain different durable identities.
 After inventorying the whole report and review surface, run `bin/fm-decision-hold.sh complete` with every unresolved key, or with `--none` only when the reviewed surface contains no unresolved captain decision.
@@ -42,10 +44,12 @@ Bearings reads the resulting structured state and must never compensate by scrap
 
 ## Operating sequence
 
+This sequence is the backlog-owning agent's. A crew completing its own work does step 1, step 2 for its own decisions only, and step 4.
+
 1. Read the complete investigation result and complete the visual review before declaring either complete.
 2. Inventory only genuine unresolved choices that require the captain, plus any hands-on action a crew signalled with `needs-captain-action`.
 3. For each item, choose a stable key - reusing the crew's own `[key=<slug>]` for a signalled action - and use the script's `hold` command with a concise title, reason, and repository, adding `--close-with attest` for a hands-on action.
-4. Run the script's `complete` command with the full inventory of keys for that pass, including every action key. This is not optional bookkeeping: `complete` is what writes the `captain-held` transfer line that hands the live status copy over to the durable item, so skipping it leaves the same Captain's Call item surfacing twice until teardown deletes the status log.
+4. Run the script's `complete` command with the full inventory of keys for that pass, including every action key you registered in step 3. This is not optional bookkeeping: naming an action key is what writes the `captain-held` transfer line that hands the live status copy over to the durable item, so skipping it leaves the same Captain's Call item surfacing twice until teardown deletes the status log. A crew names only its own decision keys, or `--none`; it must not name an action key, because that asserts a durable hold it did not create.
 5. Relay the items to the captain from Bearings' Captain's Call section under `AGENTS.md` section 9 - decisions as decisions, hands-on actions as the concrete thing to do; do not use the word hold in captain chat.
 6. After the captain decides or acts, record any dependent work with normal tasks-axi commands and block it by the hold identity.
 7. Close by the hold's own recorded path: put the captain's exact durable decision in a file and use the script's `resolve` command with every routed task, or - for a hands-on action - use the script's `attest` command with a one-line `--attestation` of what the captain did, adding `--routed-to` only for work that was actually blocked by it. If a close is refused for using the wrong command, rerun with the path the refusal names.

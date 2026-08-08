@@ -9,7 +9,7 @@ The worker never runs `hold` itself: `bin/fm-brief.sh`'s scaffold rule 7 is sign
 Firstmate owns the backlog and registers the hold on its own side of that boundary when it reads the crew's `needs-captain-action` event, exactly as it already acts on `needs-decision` - see `AGENTS.md` section 10.
 That ownership split is what makes the item durable: the status file is deleted at teardown and a PR body scrolls away, so only the backlog item survives.
 Registration alone is half the handoff: `complete` with the same key writes the `captain-held [key=...]` transfer line that retires the live status copy, so firstmate runs it right after `hold` rather than leaving the same Captain's Call item surfacing from both places.
-Because the crew keeps working after signalling, its own `done:` cannot be the discharge, and two mechanisms below enforce that the handoff actually happened.
+Because the crew keeps working after signalling, its own `done:` cannot be the discharge, and the teardown guard below is what enforces that the handoff actually happened.
 
 ## Mechanism
 
@@ -35,7 +35,10 @@ For an open keyed status decision, it appends a `captain-held [key=<key>]: ...` 
 
 A terminal `done:`/`failed:` line from a single-owner task retires a still-open `needs-decision` or `blocked` entry from the gate's view, because that worker was told to stop on it, so its later terminal line is proof the gate went stale.
 It does not retire a `needs-captain-action`: rule 7 instructs that worker to keep working and finish while the captain has not yet acted, so a terminal line proves nothing about the captain.
-A captain action is discharged by handoff instead, which is why `complete` and `verify` keep demanding a durable hold for one even on a finished task, and why the worker is never asked to write a closing line itself.
+A captain action is discharged by handoff instead, and that handoff belongs to whoever owns the backlog rather than to the worker.
+So `complete` and `verify` treat a still-open captain action as already discharged: they never demand it in the reviewed inventory and never require a hold for it.
+That is a boundary rather than leniency - both commands run for the crew, which the same policy forbids from registering the item, so demanding one there would stall a scout at its own definition of done with no supported way through.
+Naming an action key in `complete` stays the backlog owner's way to write the transfer line once its hold is durable, and one shared row filter splits the fold for the two readers so they cannot disagree about which rows are captain actions.
 
 Scout teardown calls the script's read-only `verify` subcommand after checking for the report and before removing any source state.
 Ship and scout teardown alike also call the read-only `unheld-actions` subcommand, which prints every still-open `needs-captain-action` key with no durable captain hold yet; `bin/fm-teardown.sh` refuses while it prints anything, since the step that follows deletes `state/<id>.status`.
@@ -226,6 +229,27 @@ $ bash tests/fm-teardown.test.sh
 
 $ bin/fm-lint.sh
 fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+
+$ git diff --check
+(no output)
+```
+
+#### Crew-gate discharge follow-up (2026-08-08)
+
+The first cut of the handoff enforcement made `complete`/`verify` demand a durable hold for an open captain action, which deadlocked the crew those gates run for: a scout must pass the completion gate before appending `done:`, and the same policy forbids it from registering the item.
+One shared `handoff_rows keep|drop` filter now splits the folded open set, so `complete`/`verify` see a captain action as already discharged while `unheld-actions` still reports it to teardown, and the two readers cannot drift on which rows are captain actions.
+Verified by negative control: removing the `drop` filter from the two call sites reproduces the deadlock as `not ok - a signalled captain action blocked the crew's own completion gate`.
+
+```text
+$ bash tests/fm-decision-hold-lifecycle.test.sh
+(all pre-existing rows unchanged, plus)
+ok - the crew completion gate discharges a signalled captain action but still demands a decision
+
+$ bash tests/fm-brief.test.sh
+(all rows pass)
+
+$ shellcheck -x bin/fm-decision-hold.sh
+(no output)
 
 $ git diff --check
 (no output)

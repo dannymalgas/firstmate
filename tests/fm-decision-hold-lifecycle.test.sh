@@ -604,6 +604,54 @@ EOF
   pass "a needs-captain-action queue item survives fm-teardown.sh of its originating task"
 }
 
+# The gate bin/fm-brief.sh sends the CREW through before it may append done:. A
+# crew is forbidden to register the durable item - that is the backlog owner's
+# side of the worktree boundary - so a captain action it signalled must be
+# invisible to this gate, or the crew deadlocks at its own definition of done with
+# no supported way through. The teardown guard, which runs on the side that CAN
+# create the item, must stay able to see the very same row.
+test_crew_completion_gate_discharges_a_signalled_captain_action() {
+  local home id
+  home=$(make_home crew-gate-discharge)
+  id=sample-audit
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Audit the sample surface" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create origin backlog fixture"
+  write_origin_meta "$home" "$id"
+  # Rule 7's instructed shape: signal the action, then keep working.
+  cat > "$home/state/$id.status" <<'EOF'
+needs-captain-action [key=vapid]: generate VAPID keys and add them as a repo secret; steps in this report
+working: continuing with the rest of the audit
+EOF
+  printf '# Sample audit\n\nNo unresolved captain choice remains.\n' > "$home/data/$id/report.md"
+
+  run_decisions "$home" complete "$id" --none >/dev/null \
+    || fail "a signalled captain action blocked the crew's own completion gate"
+  run_decisions "$home" verify "$id" >/dev/null \
+    || fail "a signalled captain action blocked inventory verification"
+
+  # Same after the worker finishes, which rule 7 explicitly permits it to do.
+  printf 'done: audit complete\n' >> "$home/state/$id.status"
+  run_decisions "$home" complete "$id" --none >/dev/null \
+    || fail "a signalled captain action blocked completion once the worker finished"
+  run_decisions "$home" verify "$id" >/dev/null \
+    || fail "a signalled captain action blocked verification once the worker finished"
+
+  # Discharging the crew gate must not blind the guard that owns the invariant.
+  [ "$(run_decisions "$home" unheld-actions "$id")" = vapid ] \
+    || fail "the teardown handoff guard lost sight of the still-unheld captain action"
+
+  # A needs-decision is NOT discharged: unchanged from before this feature.
+  printf 'needs-decision [key=route]: north or south\n' >> "$home/state/$id.status"
+  if run_decisions "$home" complete "$id" --none > "$home/mixed.out" 2> "$home/mixed.err"; then
+    fail "an open needs-decision was discharged alongside the captain action"
+  fi
+  assert_contains "$(cat "$home/mixed.err")" "$id/route" \
+    "the refusal must still name the undischarged decision key"
+
+  pass "the crew completion gate discharges a signalled captain action but still demands a decision"
+}
+
 # The durability guarantee above only holds if something REFUSES the ordering in
 # which firstmate has not registered the hold yet. Rule 7 tells the worker to keep
 # working after signalling, so the log legitimately ends `done:` with the captain
@@ -874,6 +922,7 @@ test_terminal_single_owner_status_decision_does_not_block_empty_inventory
 test_secondmate_hold_stays_in_authoritative_home
 test_resolve_matches_quoted_blocked_by_edges
 test_captain_action_hold_survives_origin_teardown
+test_crew_completion_gate_discharges_a_signalled_captain_action
 test_unhanded_captain_action_refuses_teardown_until_handed_off
 test_close_paths_share_the_durable_text_byte_cap
 test_attest_closes_captain_action_with_no_routed_work

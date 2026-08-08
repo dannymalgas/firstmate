@@ -58,8 +58,17 @@
 # proves nothing about whether the captain acted. A captain action is discharged
 # by HANDOFF instead - the durable hold firstmate registers, plus the
 # `captain-held [key=...]` transfer line `complete` appends once that hold is
-# durable - which is why `complete` and `verify` keep demanding one for a
-# finished task, and why the worker is never asked to close it itself.
+# durable - and that handoff belongs to whoever owns the backlog, never to the
+# worker.
+#
+# So `complete` and `verify` treat a still-open needs-captain-action as ALREADY
+# discharged: they never demand it in the reviewed inventory and never require a
+# hold for it. That is a boundary, not leniency - those gates run for the crew,
+# which is forbidden to register the item, so demanding one would stall a worker
+# at its own definition of done with no supported way through. Naming an action
+# key in `complete` stays the backlog owner's way to write the transfer line once
+# its hold IS durable. The durability invariant is instead held by
+# `unheld-actions`, at the one boundary that can act on it.
 #
 # `unheld-actions` is the read-only teardown guard for that handoff: it prints
 # every still-open needs-captain-action key that has no durable captain hold yet.
@@ -197,21 +206,31 @@ meta_value() {  # <meta> <key>
   grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true
 }
 
-# The rows a terminal done:/failed: line does NOT retire. needs-decision and
-# blocked stop their worker, so that worker's own later terminal line is proof
-# the gate cleared and the status copy went stale. needs-captain-action does not:
-# bin/fm-brief.sh rule 7 tells the worker to keep working and finish while the
-# captain has still not acted, so finishing is the instructed ending and says
-# nothing about the captain. Only the firstmate-side handoff discharges it.
-keep_handoff_rows() {  # <open-set>
-  local line out=''
+# The ONE place a folded open set is split into captain-action rows and ordinary
+# decision rows. `keep` yields only the captain actions, `drop` yields everything
+# else, so the readers of that distinction can never disagree about which rows
+# they are looking at. Rows are returned verbatim; only the verb field is read.
+#
+# The two halves exist because a captain action is discharged by HANDOFF, and the
+# handoff belongs to the agent that owns the backlog:
+#   drop - `complete`/`verify` run for the CREW, which a crewmate brief forbids
+#     from writing outside its worktree and this policy forbids from registering
+#     the item. Demanding one there would stall a worker at its own definition of
+#     done, so a signalled action is invisible to those gates.
+#   keep - `unheld-actions` runs for teardown, on the side that CAN create the
+#     item, and is where the durability invariant is actually held.
+handoff_rows() {  # <keep|drop> <open-set>
+  local mode=$1 line verb side out=''
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    case "$line" in
-      *$'\t'needs-captain-action$'\t'*) out="${out}${line}"$'\n' ;;
-    esac
+    verb=${line#*$'\t'}
+    verb=${verb%%$'\t'*}
+    side=drop
+    [ "$verb" != needs-captain-action ] || side=keep
+    [ "$side" = "$mode" ] || continue
+    out="${out}${line}"$'\n'
   done <<EOF
-$1
+$2
 EOF
   printf '%s' "$out"
 }
@@ -227,7 +246,7 @@ origin_open_decisions() {  # <origin-id>
     last=$(last_status_line "$status_file")
     verb=$(status_line_verb "$last")
     case "$verb" in
-      done|failed) open=$(keep_handoff_rows "$open") ;;
+      done|failed) open=$(handoff_rows keep "$open") ;;
     esac
   fi
   printf '%s' "$open"
@@ -445,7 +464,7 @@ EOF
 
   status_file="$STATE/$origin.status"
   raw_open=$(status_open_decisions "$status_file")
-  open=$(origin_open_decisions "$origin")
+  open=$(handoff_rows drop "$(origin_open_decisions "$origin")")
   while IFS=$'\t' read -r key _verb _summary; do
     [ -n "$key" ] || continue
     list_has_key "$keys" "$key" \
@@ -492,7 +511,7 @@ command_verify() {
 $(printf '%s\n' "$keys" | tr ',' '\n')
 EOF
   fi
-  open=$(origin_open_decisions "$origin")
+  open=$(handoff_rows drop "$(origin_open_decisions "$origin")")
   while IFS=$'\t' read -r key _verb _summary; do
     [ -n "$key" ] || continue
     list_has_key "$keys" "$key" \
@@ -512,20 +531,13 @@ EOF
 # no completion-inventory demand: it answers exactly "is this signal still only in
 # the file teardown is about to delete", for a ship task as much as a scout.
 command_unheld_actions() {
-  local origin=${1:-} open key verb actions=''
+  local origin=${1:-} actions key
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   validate_slug origin-id "$origin"
-  open=$(origin_open_decisions "$origin")
-  while IFS=$'\t' read -r key verb _summary; do
-    [ -n "$key" ] || continue
-    [ "$verb" = needs-captain-action ] || continue
-    actions="${actions}${key}"$'\n'
-  done <<EOF
-$open
-EOF
+  actions=$(handoff_rows keep "$(origin_open_decisions "$origin")")
   [ -n "$actions" ] || return 0
   require_tasks_axi
-  while IFS= read -r key; do
+  while IFS=$'\t' read -r key _verb _summary; do
     [ -n "$key" ] || continue
     hold_is_durable "$(hold_id "$origin" "$key")" || printf '%s\n' "$key"
   done <<EOF
