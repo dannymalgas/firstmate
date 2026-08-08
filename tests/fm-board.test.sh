@@ -175,6 +175,12 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+// Exit 97 means "this environment cannot run the check", never "the board is
+// broken": the caller turns that into a skip. Only a genuine finding about the
+// page itself exits with any other non-zero code.
+const NO_ENVIRONMENT = 97;
+const unsupported = (why) => { console.error(why); process.exit(NO_ENVIRONMENT); };
+
 const [chromeBin, pageUrl, typedText, waitMsRaw, profileDir] = process.argv.slice(2);
 const waitMs = Number(waitMsRaw);
 
@@ -191,46 +197,73 @@ const cleanup = () => {
 };
 process.on('exit', cleanup);
 
+let chromeExited = null;
+chrome.on('error', (err) => { chromeExited = 'chrome could not be launched: ' + err.message; });
+chrome.on('exit', (code) => { if (chromeExited === null) chromeExited = 'chrome exited early with code ' + code; });
+
 const portFile = profileDir + '/DevToolsActivePort';
 let wsUrl = null;
 for (let i = 0; i < 200 && !wsUrl; i++) {
   await sleep(100);
+  if (chromeExited) unsupported(chromeExited);
   if (!existsSync(portFile)) continue;
   const lines = readFileSync(portFile, 'utf8').split('\n');
   if (lines.length >= 2 && lines[0].trim()) wsUrl = 'ws://127.0.0.1:' + lines[0].trim() + lines[1].trim();
 }
-if (!wsUrl) { console.error('chrome never published a devtools endpoint'); process.exit(3); }
+if (!wsUrl) unsupported('chrome never published a devtools endpoint');
 
-const ws = new WebSocket(wsUrl);
 const pending = new Map();
 const pageErrors = [];
 let nextId = 0;
-ws.addEventListener('message', (event) => {
-  const msg = JSON.parse(event.data);
-  if (msg.method === 'Runtime.exceptionThrown') {
-    pageErrors.push(msg.params?.exceptionDetails?.text || 'page exception');
-  }
-  if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
-});
-await new Promise((resolve, reject) => {
-  ws.addEventListener('open', resolve, { once: true });
-  ws.addEventListener('error', () => reject(new Error('devtools websocket failed')), { once: true });
-});
+let ws;
+let sessionId;
 
-function call(method, params, sessionId) {
+// Everything up to the first page interaction is setup: a failure here is an
+// environment gap, not a board regression, so it skips rather than fails.
+try {
+  ws = new WebSocket(wsUrl);
+  ws.addEventListener('message', (event) => {
+    const msg = JSON.parse(event.data);
+    if (msg.method === 'Runtime.exceptionThrown') {
+      pageErrors.push(msg.params?.exceptionDetails?.text || 'page exception');
+    }
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+  });
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', () => reject(new Error('devtools websocket failed')), { once: true });
+  });
+} catch (err) {
+  unsupported('could not reach the devtools endpoint: ' + err.message);
+}
+
+function call(method, params, session) {
   const id = ++nextId;
   return new Promise((resolve, reject) => {
     pending.set(id, (msg) => (msg.error ? reject(new Error(method + ': ' + JSON.stringify(msg.error))) : resolve(msg.result)));
-    ws.send(JSON.stringify({ id, method, params: params || {}, sessionId }));
+    ws.send(JSON.stringify({ id, method, params: params || {}, sessionId: session }));
   });
 }
 
-const { targetId } = await call('Target.createTarget', { url: pageUrl });
-const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
-await call('Runtime.enable', {}, sessionId);
+try {
+  const created = await call('Target.createTarget', { url: pageUrl });
+  const attached = await call('Target.attachToTarget', { targetId: created.targetId, flatten: true });
+  sessionId = attached.sessionId;
+  await call('Runtime.enable', {}, sessionId);
+} catch (err) {
+  unsupported('could not drive a page in this chrome: ' + err.message);
+}
 
+// Losing the browser part-way through is still an environment gap, so every
+// remaining devtools call routes through this: a transport that has gone away
+// skips, and only a real answer about the page reaches an assertion.
 async function evaluate(expression) {
-  const r = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  let r;
+  try {
+    r = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  } catch (err) {
+    unsupported('lost the browser part-way through: ' + err.message);
+  }
   if (r.exceptionDetails) throw new Error('evaluate: ' + (r.exceptionDetails.text || 'threw'));
   return r.result.value;
 }
@@ -239,6 +272,7 @@ async function evaluate(expression) {
 let ready = false;
 for (let i = 0; i < 100 && !ready; i++) {
   await sleep(100);
+  if (chromeExited) unsupported(chromeExited);
   ready = await evaluate('!!document.querySelector(\'textarea[data-role="answer"]\')');
 }
 if (!ready) { console.error('the page never rendered an answerable card'); process.exit(4); }
@@ -255,7 +289,11 @@ await evaluate(`
   document.querySelector('textarea[data-role="answer"]').focus();
   true;
 `);
-await call('Input.insertText', { text: typedText }, sessionId);
+try {
+  await call('Input.insertText', { text: typedText }, sessionId);
+} catch (err) {
+  unsupported('lost the browser part-way through: ' + err.message);
+}
 // Blur, so what is being proven is the typed text itself surviving, not just
 // a focused element being left alone.
 await evaluate('document.activeElement.blur(); true');
@@ -272,7 +310,37 @@ const result = await evaluate(`
     });
   })()
 `);
+// With the connection gone, neither path may leave the captain guessing: a
+// send must land on an honest failure (never a permanent "Sending…") with the
+// typed text untouched, and a failed read must say so while leaving the rest
+// of the board standing.
+const offline = await evaluate(`
+  (async function () {
+    const original = window.fetch;
+    window.fetch = function () { return Promise.reject(new Error('offline')); };
+    const card = document.querySelector('.card');
+    const ta = card.querySelector('[data-role="answer"]');
+    card.querySelector('[data-role="send"]').click();
+    card.querySelector('[data-role="confirm"]').click();
+    await new Promise((r) => setTimeout(r, 300));
+    const status = card.querySelector('[data-role="status"]');
+    const sendState = { text: status.textContent, cls: status.className, typed: ta.value };
+    let threw = false;
+    try { await refresh(); } catch (e) { threw = true; }
+    window.fetch = original;
+    return JSON.stringify({
+      sendStatus: sendState.text,
+      sendClass: sendState.cls,
+      typedAfterSend: sendState.typed,
+      refreshThrew: threw,
+      banner: document.getElementById('banner').textContent,
+      cardsAfterRefresh: document.querySelectorAll('.card').length,
+    });
+  })()
+`);
+
 const parsed = JSON.parse(result);
+parsed.offline = JSON.parse(offline);
 parsed.pageErrors = pageErrors;
 process.stdout.write(JSON.stringify(parsed) + '\n');
 process.exit(0);
@@ -280,14 +348,24 @@ JS
 }
 
 test_typed_answer_survives_the_page_refresh() {
-  local chrome driver out typed
+  local chrome driver out typed rc
   chrome=$(find_chrome) || { echo "skip: no Chrome available for the live-page refresh check"; return 0; }
+  # The driver speaks the devtools protocol over the global WebSocket, which
+  # older node runtimes do not expose. An environment gap must never read as a
+  # board regression, so it skips exactly like a missing Chrome.
+  node -e 'process.exit(typeof WebSocket === "undefined" ? 1 : 0)' 2>/dev/null \
+    || { echo "skip: this node has no global WebSocket for the live-page refresh check"; return 0; }
   driver="$TMP_ROOT/page-driver.mjs"
   write_page_driver "$driver"
   typed="A multi-sentence answer. It must still be here after the poll."
   # 9s spans at least two of the page's own 4s refresh cycles.
-  out=$(node "$driver" "$chrome" "$BASE/?token=$TOKEN" "$typed" 9000 "$TMP_ROOT/chrome-profile" 2>"$TMP_ROOT/chrome.err") \
-    || fail "the headless page driver failed: $(cat "$TMP_ROOT/chrome.err")"
+  out=$(node "$driver" "$chrome" "$BASE/?token=$TOKEN" "$typed" 9000 "$TMP_ROOT/chrome-profile" 2>"$TMP_ROOT/chrome.err")
+  rc=$?
+  if [ "$rc" = 97 ]; then
+    echo "skip: headless Chrome could not be driven here ($(tr '\n' ' ' < "$TMP_ROOT/chrome.err"))"
+    return 0
+  fi
+  [ "$rc" = 0 ] || fail "the headless page driver failed: $(cat "$TMP_ROOT/chrome.err")"
   printf '%s' "$out" | jq -e '.pageErrors | length == 0' >/dev/null \
     || fail "the board page raised a script error: $out"
   printf '%s' "$out" | jq -e '.refreshes >= 2' >/dev/null \
@@ -295,6 +373,20 @@ test_typed_answer_survives_the_page_refresh() {
   printf '%s' "$out" | jq -e --arg t "$typed" '.text == $t' >/dev/null \
     || fail "the captain's typed answer was destroyed by the page refresh: $out"
   pass "typed text survives several of the page's own refresh cycles"
+
+  printf '%s' "$out" | jq -e '
+    (.offline.sendClass | test("fail"))
+      and (.offline.sendStatus | length > 0)
+      and ((.offline.sendStatus | test("Sending")) | not)
+  ' >/dev/null || fail "a send with no connection must end on an honest failure, not a permanent Sending: $out"
+  printf '%s' "$out" | jq -e --arg t "$typed" '.offline.typedAfterSend == $t' >/dev/null \
+    || fail "a failed send must keep the captain's typed text on screen: $out"
+  printf '%s' "$out" | jq -e '
+    .offline.refreshThrew == false
+      and (.offline.banner | length > 0)
+      and .offline.cardsAfterRefresh >= 1
+  ' >/dev/null || fail "a failed read must say so plainly and leave the rest of the board standing: $out"
+  pass "a lost connection reports honestly on both the send and the read path"
 }
 
 test_question_answer_path_closes_the_real_record() {

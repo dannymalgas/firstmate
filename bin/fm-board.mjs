@@ -389,8 +389,12 @@ function buildNeedsYou(snapshot) {
     if (!record.captain_actionable) continue;
     const split = splitHoldId(record.id);
     if (!split) continue; // an unrecognized hold identity is skipped, never guessed at
+    // A finished dependent keeps its blocked-by edge in the backlog forever,
+    // but fm-decision-hold.sh refuses to route a decision to work that is
+    // already done and writes nothing at all when it does. Offering only the
+    // work still waiting is what the guarded command accepts.
     const routedTo = backlog
-      .filter((r) => (r.blocked_by_ids || []).includes(record.id))
+      .filter((r) => (r.blocked_by_ids || []).includes(record.id) && r.state !== 'done')
       .map((r) => ({ id: r.id, title: captainTitle(r.title) }));
     const closePath = holdClosePath(record.body_lines);
     items.push({
@@ -622,20 +626,26 @@ function runGuarded(cmd, args) {
 // Instead the raw text goes to the board's own process log (an operator
 // surface, so section 6.4's honesty is preserved in full) and the screen gets
 // one plain sentence: what did not happen, and what the captain can do about
-// it. The buckets below are matched against the recognizable shapes those two
-// scripts document; anything unrecognized falls back to an honest generic
-// sentence rather than a guess dressed up as detail.
+// it. Each bucket is matched against the exact wording those two scripts
+// produce for that outcome, never a loose keyword: a bucket that is too broad
+// is worse than no bucket at all, because the reassuring sentences below would
+// then be told to the captain about a hard failure that recorded nothing.
+// Anything unrecognized falls through to the honest generic sentence.
 const FAILURE_BUCKETS = [
   {
-    test: /already durably resolved|already closed|already resolved|already done|no open decision or blocker|is not queued|is not active|is already/i,
+    // The only two shapes that genuinely mean "this was settled elsewhere".
+    // Deliberately NOT a general "already ..." match: fm-decision-hold.sh also
+    // refuses with "routed task <id> is already done", which is a hard failure
+    // that wrote nothing and must never read as success.
+    test: /no open decision or blocker with that key|already closed, mistyped, or transferred|already durably resolved/i,
     say: 'This one is already settled — it must have been answered somewhere else. It should drop off the board on the next refresh.',
   },
   {
-    test: /but decision key|was delivered to|do not resend|delivery unconfirmed|is unknown/i,
+    test: /but decision key|was delivered to|do not resend|delivery unconfirmed|delivery to .* is unknown|may be unknown/i,
     say: 'It reached the work, but the board could not confirm it was recorded. Do not send it again — it needs a closer look first.',
   },
   {
-    test: /not sent to|not submitted to|is not resolvable|no metadata for|no backend target|is not a live|does not exist|is absent/i,
+    test: /not sent to|not submitted to|is not resolvable|no metadata for|no backend target|is not a live/i,
     say: 'That work is not reachable right now, so there was nowhere to send this. Try again once it is running again.',
   },
   {
@@ -665,7 +675,15 @@ async function answerQuestion(body) {
 
 async function resolveDecision(body) {
   const { originId, key, text, routedTo } = body;
-  if (!originId || !key || !text || !Array.isArray(routedTo) || routedTo.length === 0) {
+  if (Array.isArray(routedTo) && routedTo.length === 0) {
+    // Not a refreshable problem: a decision has to be routed to work that is
+    // still waiting on it, and there is none left.
+    return {
+      sent: false,
+      message: 'The work this was meant to unblock has already finished, so there is nothing left to route this to. It cannot be closed from the board.',
+    };
+  }
+  if (!originId || !key || !text || !Array.isArray(routedTo)) {
     return { sent: false, message: 'The board is missing something it needs to record this. Refresh and try again.' };
   }
   if (!existsSync(SCRATCH_DIR)) mkdirSync(SCRATCH_DIR, { recursive: true });
@@ -855,9 +873,28 @@ textarea { width: 100%; min-height: 72px; font: inherit; border: 1px solid var(-
 <script>
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
+var SIGNED_OUT = 'This device is no longer signed in, so nothing can be sent. Open the board again from the link you were given.';
+var UNREACHABLE = 'The board could not be reached, so this did not go through. Your text is still here — try again in a moment.';
+
+// Always resolves to a {sent, message} shape, whatever comes back. A dropped
+// connection, a non-200 reply, or a body that is not the JSON this page
+// expects must all end as an honest failure the caller can show - never a
+// rejection left to escape into a click handler, which would strand the card
+// on "Sending…" with no word to the captain either way.
 async function postJson(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  return r.json();
+  let response;
+  try {
+    response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (err) {
+    return { sent: false, message: UNREACHABLE };
+  }
+  let data = null;
+  try { data = await response.json(); } catch (err) { data = null; }
+  if (response.status === 401) return { sent: false, message: SIGNED_OUT };
+  if (!response.ok || !data || typeof data.sent !== 'boolean') {
+    return { sent: false, message: (data && data.message) || UNREACHABLE };
+  }
+  return data;
 }
 
 // A card the captain is part-way through belongs to that interaction, not to
@@ -1005,14 +1042,21 @@ function wireCard(card) {
 
   const send = async (payloadFor) => {
     setStatus('pending', 'Sending…');
-    const result = await postJson(payloadFor.path, payloadFor.body);
+    let result;
+    try {
+      result = await postJson(payloadFor.path, payloadFor.body);
+    } catch (err) {
+      result = { sent: false, message: UNREACHABLE };
+    }
     if (result.sent) {
       card.dataset.settled = '1';
-      setStatus('ok', result.message);
+      setStatus('ok', result.message || 'Sent.');
       refresh();
     } else {
-      // Honest, and the typed text stays exactly where it is.
-      setStatus('fail', result.message);
+      // Honest, and the typed text stays exactly where it is. A card must
+      // never be left sitting on "Sending…", which reads as optimism the
+      // board has not earned.
+      setStatus('fail', result.message || UNREACHABLE);
     }
   };
 
@@ -1083,12 +1127,35 @@ function renderFreshness(view) {
   banner.innerHTML = view.reasons.map((r) => '<div>' + esc(r) + '</div>').join('');
 }
 
+// A read the page could not complete is itself something the captain is not
+// being told, so it gets the same plain treatment as any other degraded read
+// (section 7): say what is not known, leave the rest of the board standing,
+// and never throw - the interval below has to keep trying.
+function showUnreachable(message) {
+  document.getElementById('freshness').textContent = 'Fleet status';
+  document.getElementById('banner').innerHTML = '<div>' + esc(message) + '</div>';
+}
+
 async function refresh() {
-  const view = await (await fetch('/api/board')).json();
+  let view = null;
+  let status = 0;
+  try {
+    const response = await fetch('/api/board');
+    status = response.status;
+    if (response.ok) view = await response.json();
+  } catch (err) {
+    view = null;
+  }
+  if (!view || typeof view !== 'object' || !Array.isArray(view.reasons)) {
+    showUnreachable(status === 401
+      ? 'This device is no longer signed in, so nothing below is up to date. Open the board again from the link you were given.'
+      : 'The board cannot be reached right now, so nothing below is up to date. It will keep trying.');
+    return;
+  }
   renderFreshness(view);
-  renderNeedsYou(view.needsYou, view.ok);
-  renderProjects(view.projects);
-  renderChanged(view.changed);
+  renderNeedsYou(Array.isArray(view.needsYou) ? view.needsYou : [], view.ok === true);
+  renderProjects(Array.isArray(view.projects) ? view.projects : []);
+  renderChanged(Array.isArray(view.changed) ? view.changed : []);
 }
 
 refresh();
