@@ -467,10 +467,53 @@ test_failed_write_reports_honestly_without_internal_vocabulary() {
   pass "a failed write reports honestly with a captain-facing message, raw detail to the operator log only"
 }
 
+# A hands-on job raised in the status stream, before firstmate has registered
+# the durable hold that closes it. The board has no hold to offer a control
+# against yet, but the captain IS being waited on, so the card has to occupy a
+# Needs-you slot all the same: a project row reading "Needs you" while the
+# section above it says "Nothing needs you" is the self-contradiction spec
+# section 7 exists to prevent.
+test_a_hands_on_job_occupies_a_slot_before_its_hold_exists() {
+  local out
+  printf 'needs-captain-action [key=deploy]: flip the deploy toggle in the console\n' \
+    >> "$HOME_DIR/state/board-task.status"
+  out=$(wait_for_board '.needsYou | length == 1') \
+    || fail "a needs-captain-action line must put an item in needsYou: $out"
+  printf '%s' "$out" | jq -e '
+    .needsYou[0].kind == "pending-captain-action"
+      and .needsYou[0].key == "deploy"
+      and .needsYou[0].summary == "flip the deploy toggle in the console"
+  ' >/dev/null || fail "the hands-on job must render as its own kind carrying its summary: $out"
+  printf '%s' "$out" | jq -e '
+    (.projects[] | select(.name == "board-fixture") | .summary) | test("Needs you")
+  ' >/dev/null || fail "the project row must agree that this task needs the captain: $out"
+  pass "a hands-on job raised before its hold exists still occupies a Needs-you slot"
+}
+
+# Live work the board cannot place in a project is never dropped: it gets a
+# row of its own AND withholds the reassurance, so the gap is visible twice.
+test_unplaceable_work_is_disclosed_not_dropped() {
+  local out
+  fm_write_meta "$HOME_DIR/state/stray-task.meta" \
+    "window=firstmate:fm-stray-task" \
+    "harness=claude" \
+    "kind=ship" \
+    "backend=tmux"
+  out=$(wait_for_board '.projects | map(select(.name == "Unclassified work")) | length == 1') \
+    || fail "work with no project must still get a row: $out"
+  printf '%s' "$out" | jq -e '
+    .ok == false and (.reasons | map(test("cannot tell which project")) | any)
+  ' >/dev/null || fail "unplaceable work must also deny the reassurance with a plain reason: $out"
+  rm -f "$HOME_DIR/state/stray-task.meta"
+  pass "live work with no project is disclosed as a row and a reason, never dropped"
+}
+
 test_auth_gates_reading
 test_project_rows_include_dormant_and_intent
 test_typed_answer_survives_the_page_refresh
 test_question_answer_path_closes_the_real_record
 test_failed_write_reports_honestly_without_internal_vocabulary
+test_a_hands_on_job_occupies_a_slot_before_its_hold_exists
+test_unplaceable_work_is_disclosed_not_dropped
 
 echo "ALL TESTS PASSED"

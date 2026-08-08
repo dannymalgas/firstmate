@@ -186,10 +186,9 @@ let pendingRefresh = false;
 function runSnapshot() {
   // A refresh is already in flight (the fallback poll and the file watch share
   // one cache). Remember that something changed and re-run once this one
-  // lands, instead of dropping the request: on a busy home the snapshot takes
-  // ~10s, so a debounced watch event that fires mid-run would otherwise wait
-  // for the next fallback tick and quietly reduce section 6.2's watch path to
-  // the coarse poll.
+  // lands, instead of dropping the request: a watch event that fires mid-run
+  // would otherwise wait for the next fallback tick and quietly reduce section
+  // 6.2's watch path to the coarse poll.
   if (cache.refreshing) { pendingRefresh = true; return; }
   cache.refreshing = true;
   const startedAt = Date.now();
@@ -201,7 +200,12 @@ function runSnapshot() {
     cache.refreshing = false;
     if (pendingRefresh) {
       pendingRefresh = false;
-      setImmediate(runSnapshot);
+      // Back through the SAME debounce a watch event uses, never straight into
+      // another run: re-entering with no quiet interval chains full snapshots
+      // back to back, which is precisely what section 6.2's debounce is for.
+      // A burst that lands mid-run still collapses to one re-run, one debounce
+      // interval after this one finished.
+      scheduleRefresh();
     }
   };
   const child = spawn('bash', [SNAPSHOT_SH, '--json'], {
@@ -298,11 +302,18 @@ function taskWord(task, needsYouTaskIds) {
   return SIX_WORDS.UNKNOWN; // state === 'unknown', or anything not yet named
 }
 
-// A hold's close path is stamped into its own body at creation time and
-// never inferred (bin/fm-decision-hold.sh header) - a hold with no stamp
-// defaults to "resolve", matching that script's own documented default.
+// A hold's close path is never inferred - it is read from its own body, in
+// exactly the priority order bin/fm-decision-hold.sh's own hold_close_path
+// uses. The two close-time records come FIRST because closing a hold REPLACES
+// its body (close_captain_hold writes a fresh body with no --archive-body), so
+// the creation-time "Close path: attest" stamp is gone from a closed hold and
+// only the record it wrote is left to read. A hold carrying neither is a
+// captain decision, matching that script's documented default.
 function holdClosePath(bodyLines) {
-  if ((bodyLines || []).some((l) => l === 'Close path: attest')) return 'attest';
+  const body = (bodyLines || []).join('\n');
+  if (body.includes('Attestation recorded by fm-decision-hold.')) return 'attest';
+  if (body.includes('Resolution recorded by fm-decision-hold.')) return 'resolve';
+  if (body.includes('Close path: attest')) return 'attest';
   return 'resolve';
 }
 
@@ -356,20 +367,26 @@ function waitingLabel(dateStr, generatedAt) {
   return `waiting ${d} days`;
 }
 
-function buildNeedsYou(snapshot) {
+function buildNeedsYou(snapshot, entitlement) {
   const items = [];
   const backlog = snapshot.backlog?.records || [];
-  const backlogById = new Map(backlog.map((r) => [r.id, r]));
 
   // 1. A live task's own open questions - answered directly through that
   // task, so it must still be live (present in tasks[]) to receive the
   // message (section 6.3, "Answer a question").
+  //
+  // The verb handling here is EXHAUSTIVE by construction, not an allowlist.
+  // An open decision this code cannot turn into a card is the exact shape of
+  // bug section 7 exists to prevent: the task's own row reads "Needs you"
+  // while the Needs-you section, having quietly skipped it, is free to say
+  // "Nothing needs you". So an unrecognized verb denies the entitlement
+  // instead of falling through to nothing - a verb added to
+  // bin/fm-classify-lib.sh later degrades the board honestly rather than
+  // silently.
   for (const task of snapshot.tasks || []) {
     for (const d of task.hints?.open_decisions || []) {
-      if (d.verb !== 'needs-decision' && d.verb !== 'blocked') continue;
       const since = task.backlog?.since ?? null;
-      items.push({
-        kind: 'question',
+      const base = {
         title: captainTitle(task.backlog?.title),
         project: task.backlog?.repo || null,
         taskId: task.id,
@@ -377,7 +394,23 @@ function buildNeedsYou(snapshot) {
         summary: d.summary,
         since,
         waiting: waitingLabel(since, snapshot.generated),
-      });
+      };
+      if (d.verb === 'needs-decision' || d.verb === 'blocked') {
+        items.push({ kind: 'question', ...base });
+      } else if (d.verb === 'needs-captain-action') {
+        // A hands-on job the captain has to do, seen in the status stream
+        // before firstmate has registered the durable hold that closes it.
+        // During that window there is no hold identity to attest against, so
+        // this card carries NO control: a free-text send would misrepresent
+        // what closes it, and an attest button would fail against a hold that
+        // does not exist yet. It still occupies a Needs-you slot, which is the
+        // whole point - the reassurance is withheld the ordinary way, and the
+        // card becomes a tappable "Hands-on job" once the hold is registered
+        // and step 2 below picks it up.
+        items.push({ kind: 'pending-captain-action', ...base });
+      } else {
+        entitlement.deny(`There is something waiting on you in “${captainTitle(task.backlog?.title)}” that the board does not know how to show yet.`);
+      }
     }
   }
 
@@ -419,8 +452,10 @@ function buildNeedsYou(snapshot) {
   // this file's header.
   for (const task of snapshot.tasks || []) {
     if (!task.pr?.url) continue;
-    const backlogRecord = backlogById.get(task.id);
-    if (backlogRecord && backlogRecord.state === 'done') continue; // already landed, not still waiting
+    // task.backlog IS this task's backlog record - the snapshot attaches it by
+    // construction (bin/fm-fleet-snapshot.sh's backlog_by_id), so there is no
+    // second index to build here.
+    if (task.backlog?.state === 'done') continue; // already landed, not still waiting
     const since = task.backlog?.since ?? null;
     items.push({
       kind: 'merge',
@@ -445,7 +480,14 @@ function buildNeedsYou(snapshot) {
   return { items, needsYouTaskIds };
 }
 
-function buildProjectRows(snapshot, needsYouTaskIds) {
+// Live work whose backlog record names no project (no `repo:`, or no
+// structured record at all) still has to appear somewhere: dropping it would
+// leave the board silently short of real work while still free to say
+// "Nothing needs you". It gets one shared, plainly-named row AND denies the
+// entitlement, so the gap is visible twice - as a row and as a banner reason.
+const UNCLASSIFIED_ROW = 'Unclassified work';
+
+function buildProjectRows(snapshot, needsYouTaskIds, entitlement) {
   const registry = snapshot.project_registry;
   const byName = new Map();
   if (registry?.present) {
@@ -464,7 +506,6 @@ function buildProjectRows(snapshot, needsYouTaskIds) {
   // absent registry entirely) still gets a row - better to show it
   // unregistered than to hide real work (spec section 5.1's "always present").
   const ensure = (name) => {
-    if (!name) return null;
     if (!byName.has(name)) {
       byName.set(name, { name, description: null, intent: null, mode: null, yolo: null, tasks: [], unregistered: true });
     }
@@ -472,12 +513,15 @@ function buildProjectRows(snapshot, needsYouTaskIds) {
   };
 
   for (const task of snapshot.tasks || []) {
+    const title = captainTitle(task.backlog?.title);
     const name = task.backlog?.repo;
-    const row = ensure(name);
-    if (!row) continue;
+    if (!name) {
+      entitlement.deny(`“${title}” is running, but the board cannot tell which project it belongs to.`);
+    }
+    const row = ensure(name || UNCLASSIFIED_ROW);
     row.tasks.push({
       id: task.id,
-      title: captainTitle(task.backlog?.title),
+      title,
       word: taskWord(task, needsYouTaskIds),
     });
   }
@@ -503,7 +547,11 @@ function buildProjectRows(snapshot, needsYouTaskIds) {
 }
 
 function buildChanged(snapshot) {
-  const done = (snapshot.backlog?.records || []).filter((r) => r.state === 'done');
+  // Structured rows only. The backlog parser preserves any free-form line under
+  // "## Done" as an unstructured record with no title, kind, or completion
+  // (bin/fm-fleet-snapshot.sh), so a hand-written note there would otherwise
+  // render as a titleless " — Untitled work landed".
+  const done = (snapshot.backlog?.records || []).filter((r) => r.state === 'done' && r.structured);
   done.sort((a, b) => (b.completion?.date || '').localeCompare(a.completion?.date || ''));
   return done.slice(0, 8).map((r) => {
     // Whether this record is a captain hold is answered by the snapshot's own
@@ -537,38 +585,57 @@ function buildChanged(snapshot) {
   });
 }
 
-// "Nothing needs you" renders only when every condition in spec section 7
-// holds; otherwise the section states plainly what is not known.
-function degradedReasons(snapshot, now) {
+// The board's entitlement to say "Nothing needs you" (spec section 7).
+//
+// That sentence is a claim about the WHOLE read, so it cannot be decided at
+// any single call site. Every shaping function below that drops, filters, or
+// cannot classify something is handed this one accumulator and denies it
+// there, next to the code that actually knows what went unshown. Three
+// separate bugs have now been the same bug - a value quietly skipped in one
+// function while another function, seeing an empty list, offered the
+// reassurance - so there is exactly ONE reasons collection per view and the
+// default for anything unhandled is to deny, never to fall through.
+function createEntitlement() {
   const reasons = [];
+  return {
+    reasons,
+    deny(reason) {
+      if (!reasons.includes(reason)) reasons.push(reason);
+    },
+  };
+}
+
+// The read itself: did it succeed, is it current, and did it cover everything.
+function noteReadFreshness(snapshot, now, entitlement) {
   if (!cache.lastAttemptOk) {
-    reasons.push('The most recent attempt to reach the fleet did not succeed.');
+    entitlement.deny('The most recent attempt to reach the fleet did not succeed.');
   }
   if (cache.goodAtMs != null && now - cache.goodAtMs > FALLBACK_POLL_MS + STALE_GRACE_MS) {
     const ageMs = now - cache.goodAtMs;
     const label = ageMs < 60000
       ? `${Math.round(ageMs / 1000)} seconds`
       : `${Math.round(ageMs / 60000)} minute${Math.round(ageMs / 60000) === 1 ? '' : 's'}`;
-    reasons.push(`Couldn’t reach the fleet ${label} ago — showing the last good read.`);
+    entitlement.deny(`Couldn’t reach the fleet ${label} ago — showing the last good read.`);
   }
   const anyUnknown = (snapshot.tasks || []).some((t) => t.current_state?.state === 'unknown');
-  if (anyUnknown) reasons.push('One project’s status is unclear right now.');
+  if (anyUnknown) entitlement.deny('One project’s status is unclear right now.');
   const unreadableHomes = snapshot.secondmate_landed?.unreadable?.length || 0;
-  if (unreadableHomes > 0) reasons.push('A linked home could not be reached.');
-  return reasons;
+  if (unreadableHomes > 0) entitlement.deny('A linked home could not be reached.');
 }
 
 function buildBoardView() {
   const now = Date.now();
+  const entitlement = createEntitlement();
   if (!cache.data) {
+    entitlement.deny(cache.lastAttemptOk === false
+      ? `${cache.lastError} It has not managed a first read yet, so there is nothing to show.`
+      : 'The board has not finished its first read yet.');
     return {
       ok: false,
       generatedAt: null,
       ageMs: null,
       refreshing: cache.refreshing,
-      reasons: [cache.lastAttemptOk === false
-        ? `${cache.lastError} It has not managed a first read yet, so there is nothing to show.`
-        : 'The board has not finished its first read yet.'],
+      reasons: entitlement.reasons,
       needsYou: [],
       projects: [],
       changed: [],
@@ -576,16 +643,16 @@ function buildBoardView() {
     };
   }
   const snapshot = cache.data;
-  const { items, needsYouTaskIds } = buildNeedsYou(snapshot);
-  const projects = buildProjectRows(snapshot, needsYouTaskIds);
+  noteReadFreshness(snapshot, now, entitlement);
+  const { items, needsYouTaskIds } = buildNeedsYou(snapshot, entitlement);
+  const projects = buildProjectRows(snapshot, needsYouTaskIds, entitlement);
   const changed = buildChanged(snapshot);
-  const reasons = degradedReasons(snapshot, now);
   return {
-    ok: reasons.length === 0,
+    ok: entitlement.reasons.length === 0,
     generatedAt: snapshot.generated,
     ageMs: cache.goodAtMs != null ? now - cache.goodAtMs : null,
     refreshing: cache.refreshing,
-    reasons,
+    reasons: entitlement.reasons,
     needsYou: items,
     projects,
     changed,
@@ -784,6 +851,25 @@ function firstLanAddress() {
   return null;
 }
 
+// Without this the start command dies on an uncaught Node stack trace - the
+// only feedback the captain gets from the documented entry point, and full of
+// exactly the internal vocabulary AGENTS.md section 9 keeps off this surface.
+// The likeliest cause by far is a board already running from an earlier
+// session (section 6.5: it outlives any one session, so that is the steady
+// state, not an error), which deserves a sentence saying so.
+server.on('error', (err) => {
+  const say = err.code === 'EADDRINUSE'
+    ? `Something is already using port ${PORT}. If the board is already running, open it there; otherwise pick another port with --port.`
+    : (err.code === 'EACCES'
+      ? `This machine would not let the board use port ${PORT}. Pick a port above 1024 with --port.`
+      : (err.code === 'EADDRNOTAVAIL' || err.code === 'EINVAL'
+        ? `The board cannot listen on ${BIND}. Check the address given to --bind.`
+        : 'The board could not start listening.'));
+  logOperator('listen failed', `${err.code || 'error'}: ${err.message}`);
+  process.stderr.write(`${say}\n`);
+  process.exit(1);
+});
+
 server.listen(PORT, BIND, () => {
   const host = (BIND === '0.0.0.0' || BIND === '::') ? (firstLanAddress() || BIND) : BIND;
   const url = `http://${host}:${PORT}/?token=${SECRET}`;
@@ -908,6 +994,7 @@ async function postJson(path, body) {
 // detached, since detaching alone drops focus and closes a phone keyboard.
 function cardKey(item) {
   if (item.kind === 'question') return 'q|' + item.taskId + '|' + item.key;
+  if (item.kind === 'pending-captain-action') return 'p|' + item.taskId + '|' + item.key;
   if (item.kind === 'merge') return 'm|' + (item.prUrl || item.title);
   return item.kind + '|' + item.originId + '|' + item.decisionKey;
 }
@@ -986,7 +1073,8 @@ function patchCard(card, item) {
   const set = (sel, text) => { const n = card.querySelector(sel); if (n && text != null) n.textContent = text; };
   set('.title', project + item.title);
   set('.waiting', item.waiting);
-  set('.reason', item.kind === 'question' ? item.summary : item.reason);
+  const fromSummary = item.kind === 'question' || item.kind === 'pending-captain-action';
+  set('.reason', fromSummary ? item.summary : item.reason);
 }
 
 function cardBody(item) {
@@ -1008,6 +1096,15 @@ function cardBody(item) {
       <textarea name="decision" placeholder="Type the decision…" data-role="answer"></textarea>
       <div class="row"><button class="primary" data-role="send">Send</button></div>
       <div class="status-msg" data-role="status"></div>\`;
+  }
+  if (item.kind === 'pending-captain-action') {
+    // Deliberately no control. This is a hands-on job seen before the queue
+    // item that closes it exists, so there is nothing yet to mark done
+    // against: a button here would fail, and a typed answer would not be what
+    // closes it. It says what is waiting on the captain and nothing more.
+    return \`<div class="kind">Hands-on job — being recorded</div>
+      \${head}
+      <div class="reason">\${esc(item.summary)}</div>\`;
   }
   if (item.kind === 'job') {
     return \`<div class="kind">Hands-on job</div>
