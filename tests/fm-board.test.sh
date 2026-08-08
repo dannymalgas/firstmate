@@ -532,6 +532,39 @@ test_the_durable_hold_card_replaces_the_placeholder() {
   pass "a registered hold replaces the placeholder instead of doubling it"
 }
 
+# The same one-item-one-row rule, for a decision rather than a hands-on job.
+# A question that survives to the completion gate MUST have been registered as
+# a durable hold (fm-decision-hold.sh's complete refuses any open needs-decision
+# without one), and registering it does not close the status line, so both
+# records are open together. Here BOTH cards would be actionable, and answering
+# either leaves the other still asking - the captain answers once and the board
+# carries on asking, which is worse than the inert duplicate.
+test_a_held_decision_renders_once_not_twice() {
+  local out
+  printf 'needs-decision [key=api-shape]: pick the shape of the fixture API\n' \
+    >> "$HOME_DIR/state/board-task.status"
+  out=$(wait_for_board '[.needsYou[] | select(.key == "api-shape")] | length == 1') \
+    || fail "an open needs-decision must produce a question card: $out"
+  printf '%s' "$out" | jq -e '[.needsYou[] | select(.key == "api-shape")][0].kind == "question"' \
+    >/dev/null || fail "before its hold exists the decision is answered through its task: $out"
+
+  FM_HOME="$HOME_DIR" PATH="$FAKEBIN:$PATH" "$ROOT/bin/fm-decision-hold.sh" hold board-task api-shape \
+    --title "Pick the fixture API shape" --reason "the call is the captain's to make" \
+    --repo board-fixture --close-with resolve >/dev/null \
+    || fail "could not register the durable hold for the decision"
+
+  out=$(wait_for_board '[.needsYou[] | select(.decisionKey == "api-shape")] | length == 1') \
+    || fail "the durable hold must produce the queued decision card: $out"
+  printf '%s' "$out" | jq -e '
+    ([.needsYou[] | select(.kind == "question" and .key == "api-shape")] | length) == 0
+  ' >/dev/null || fail "one decision must never offer two Send buttons: $out"
+  printf '%s' "$out" | jq -e '
+    [.needsYou[] | select(.decisionKey == "api-shape")][0]
+    | .kind == "decision" and .originId == "board-task"
+  ' >/dev/null || fail "the surviving card must be the durable hold, addressed by origin and key: $out"
+  pass "a decision with a durable hold renders as one row, not a question beside it"
+}
+
 test_auth_gates_reading
 test_project_rows_include_dormant_and_intent
 test_typed_answer_survives_the_page_refresh
@@ -539,6 +572,7 @@ test_question_answer_path_closes_the_real_record
 test_failed_write_reports_honestly_without_internal_vocabulary
 test_a_hands_on_job_occupies_a_slot_before_its_hold_exists
 test_the_durable_hold_card_replaces_the_placeholder
+test_a_held_decision_renders_once_not_twice
 test_unplaceable_work_is_disclosed_not_dropped
 
 echo "ALL TESTS PASSED"

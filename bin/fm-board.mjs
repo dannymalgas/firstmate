@@ -378,7 +378,7 @@ function buildNeedsYou(snapshot, entitlement) {
   //
   // These are built FIRST so step 2 can see which origin/key identities they
   // already cover: a hold and the status line that raised it are two records
-  // of one job, and only the actionable card belongs on the board.
+  // of one item, and only the actionable card belongs on the board.
   const heldIdentities = new Set();
   const identity = (originId, key) => `${originId} ${key}`;
   for (const record of backlog) {
@@ -411,16 +411,28 @@ function buildNeedsYou(snapshot, entitlement) {
   // task, so it must still be live (present in tasks[]) to receive the
   // message (section 6.3, "Answer a question").
   //
-  // The verb handling here is EXHAUSTIVE by construction, not an allowlist.
-  // An open decision this code cannot turn into a card is the exact shape of
-  // bug section 7 exists to prevent: the task's own row reads "Needs you"
-  // while the Needs-you section, having quietly skipped it, is free to say
-  // "Nothing needs you". So an unrecognized verb denies the entitlement
-  // instead of falling through to nothing - a verb added to
-  // bin/fm-classify-lib.sh later degrades the board honestly rather than
-  // silently.
+  // Two rules govern this loop, and both are settled BEFORE any per-verb
+  // branching, because both are properties of the board as a whole rather
+  // than of any one card kind:
+  //
+  //   One item, one row. A status line and the durable hold raised from it
+  //   are two records of the same thing. `hold` writes only to the backlog -
+  //   the `captain-held` transfer line that closes the fold comes later, from
+  //   `complete` (bin/fm-decision-hold.sh) - so from the moment a hold is
+  //   registered until that line lands, both records are open at once. Step
+  //   1's card is the one that can actually close the item, so it wins for
+  //   EVERY verb: a duplicate question would put two Send buttons on one
+  //   decision, where answering either leaves the other still asking.
+  //
+  //   Exhaustive handling. An open decision this code cannot turn into a card
+  //   is the exact shape of bug section 7 exists to prevent: the task's own
+  //   row reads "Needs you" while the Needs-you section, having quietly
+  //   skipped it, is free to say "Nothing needs you". So an unrecognized verb
+  //   denies the entitlement instead of falling through to nothing - a verb
+  //   added to bin/fm-classify-lib.sh later degrades the board honestly.
   for (const task of snapshot.tasks || []) {
     for (const d of task.hints?.open_decisions || []) {
+      if (heldIdentities.has(identity(task.id, d.key))) continue;
       const since = task.backlog?.since ?? null;
       const base = {
         title: captainTitle(task.backlog?.title),
@@ -434,23 +446,12 @@ function buildNeedsYou(snapshot, entitlement) {
       if (d.verb === 'needs-decision' || d.verb === 'blocked') {
         items.push({ kind: 'question', ...base });
       } else if (d.verb === 'needs-captain-action') {
-        // A hands-on job the captain has to do, raised in the status stream.
-        // The status line stays open until the backlog owner appends the
-        // `captain-held` transfer line, which fm-decision-hold.sh writes in
-        // `complete`, not in `hold` - so from the moment the hold is
-        // registered this line and step 1's hold describe the same job. Step
-        // 1's card is the one that can actually close it, so it wins: this
-        // placeholder renders only while no hold with the same origin/key
-        // exists yet.
-        //
-        // In that window there is nothing to attest against, so the card
-        // carries NO control - a free-text send would misrepresent what closes
-        // it, and an attest button would fail against a hold that does not
-        // exist. It still occupies a Needs-you slot, which is the point: the
-        // reassurance is withheld the ordinary way.
-        if (!heldIdentities.has(identity(task.id, d.key))) {
-          items.push({ kind: 'pending-captain-action', ...base });
-        }
+        // No hold exists for this yet, so there is nothing to attest against:
+        // the card carries NO control - a free-text send would misrepresent
+        // what closes it, and an attest button would fail against a hold that
+        // does not exist. It still occupies a Needs-you slot, which is the
+        // point: the reassurance is withheld the ordinary way.
+        items.push({ kind: 'pending-captain-action', ...base });
       } else {
         entitlement.deny(`There is something waiting on you in “${captainTitle(task.backlog?.title)}” that the board does not know how to show yet.`);
       }
