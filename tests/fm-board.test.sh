@@ -339,8 +339,31 @@ const offline = await evaluate(`
   })()
 `);
 
+// "Nothing needs you" is a claim about right now. A quiet fleet earns it; a
+// page that has lost the board does not, and must not go on showing the one
+// it earned a moment ago.
+const reassurance = await evaluate(`
+  (async function () {
+    const el = document.getElementById('needsYou');
+    el.innerHTML = '';
+    const original = window.fetch;
+    const quiet = { ok: true, refreshing: false, generatedAt: 'now', reasons: [], needsYou: [], projects: [], changed: [] };
+    window.fetch = function () {
+      return Promise.resolve(new Response(JSON.stringify(quiet), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    };
+    await refresh();
+    const whileQuiet = el.textContent.trim();
+    window.fetch = function () { return Promise.reject(new Error('offline')); };
+    await refresh();
+    const whileUnreachable = el.textContent.trim();
+    window.fetch = original;
+    return JSON.stringify({ whileQuiet: whileQuiet, whileUnreachable: whileUnreachable });
+  })()
+`);
+
 const parsed = JSON.parse(result);
 parsed.offline = JSON.parse(offline);
+parsed.reassurance = JSON.parse(reassurance);
 parsed.pageErrors = pageErrors;
 process.stdout.write(JSON.stringify(parsed) + '\n');
 process.exit(0);
@@ -387,6 +410,12 @@ test_typed_answer_survives_the_page_refresh() {
       and .offline.cardsAfterRefresh >= 1
   ' >/dev/null || fail "a failed read must say so plainly and leave the rest of the board standing: $out"
   pass "a lost connection reports honestly on both the send and the read path"
+
+  printf '%s' "$out" | jq -e '.reassurance.whileQuiet | test("Nothing needs you")' >/dev/null \
+    || fail "a clean, empty read must still say Nothing needs you: $out"
+  printf '%s' "$out" | jq -e '(.reassurance.whileUnreachable | test("Nothing needs you")) | not' >/dev/null \
+    || fail "Nothing needs you must not survive a read the page could not complete: $out"
+  pass "Nothing needs you is withheld the moment the board cannot be reached"
 }
 
 test_question_answer_path_closes_the_real_record() {

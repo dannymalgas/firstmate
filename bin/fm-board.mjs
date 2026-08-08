@@ -677,10 +677,12 @@ async function resolveDecision(body) {
   const { originId, key, text, routedTo } = body;
   if (Array.isArray(routedTo) && routedTo.length === 0) {
     // Not a refreshable problem: a decision has to be routed to work that is
-    // still waiting on it, and there is none left.
+    // still waiting on it, and there is none. Deliberately says only that -
+    // whether work was routed here and has since finished, or none was ever
+    // routed, is not something the board can tell apart, so it names neither.
     return {
       sent: false,
-      message: 'The work this was meant to unblock has already finished, so there is nothing left to route this to. It cannot be closed from the board.',
+      message: 'There is no work waiting on this decision for the board to route it to, so it cannot be closed from here.',
     };
   }
   if (!originId || !key || !text || !Array.isArray(routedTo)) {
@@ -874,7 +876,7 @@ textarea { width: 100%; min-height: 72px; font: inherit; border: 1px solid var(-
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 var SIGNED_OUT = 'This device is no longer signed in, so nothing can be sent. Open the board again from the link you were given.';
-var UNREACHABLE = 'The board could not be reached, so this did not go through. Your text is still here — try again in a moment.';
+var UNREACHABLE = 'The board could not be reached, so this did not go through. Try again in a moment.';
 
 // Always resolves to a {sent, message} shape, whatever comes back. A dropped
 // connection, a non-200 reply, or a body that is not the JSON this page
@@ -1127,13 +1129,24 @@ function renderFreshness(view) {
   banner.innerHTML = view.reasons.map((r) => '<div>' + esc(r) + '</div>').join('');
 }
 
+// The Needs-you items from the last read that actually completed. A read the
+// page could not finish leaves the rest of the board showing this, rather than
+// emptying a section the board simply has no current word on.
+var lastNeedsYou = [];
+
 // A read the page could not complete is itself something the captain is not
 // being told, so it gets the same plain treatment as any other degraded read
 // (section 7): say what is not known, leave the rest of the board standing,
 // and never throw - the interval below has to keep trying.
+//
+// Crucially it goes back through renderNeedsYou with ok=false, exactly like a
+// server-side degraded read. "Nothing needs you" is a claim about right now,
+// and a page that cannot reach the board does not know that; leaving a stale
+// one on screen would be the one reassurance section 7 never allows.
 function showUnreachable(message) {
   document.getElementById('freshness').textContent = 'Fleet status';
   document.getElementById('banner').innerHTML = '<div>' + esc(message) + '</div>';
+  renderNeedsYou(lastNeedsYou, false);
 }
 
 async function refresh() {
@@ -1153,7 +1166,8 @@ async function refresh() {
     return;
   }
   renderFreshness(view);
-  renderNeedsYou(Array.isArray(view.needsYou) ? view.needsYou : [], view.ok === true);
+  lastNeedsYou = Array.isArray(view.needsYou) ? view.needsYou : [];
+  renderNeedsYou(lastNeedsYou, view.ok === true);
   renderProjects(Array.isArray(view.projects) ? view.projects : []);
   renderChanged(Array.isArray(view.changed) ? view.changed : []);
 }
