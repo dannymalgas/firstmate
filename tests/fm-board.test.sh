@@ -147,6 +147,156 @@ test_project_rows_include_dormant_and_intent() {
   pass "project rows read the project registry, including a dormant project's intent"
 }
 
+# The page refreshes itself every few seconds. That poll must never take a
+# card the captain is part-way through with it: a half-typed answer, an open
+# confirm step, or a failure message has to survive an arbitrary number of
+# refreshes (spec 6.4 requires the typed text to still be on screen when a
+# write fails). Only a real browser can prove that, so this drives the served
+# page through Chrome's DevTools protocol and skips cleanly when Chrome is
+# absent - the rest of the suite still covers the HTTP contract.
+find_chrome() {
+  local candidate
+  for candidate in \
+    "${FM_BOARD_TEST_CHROME:-}" \
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    "$(command -v google-chrome 2>/dev/null || true)" \
+    "$(command -v chromium 2>/dev/null || true)"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then printf '%s\n' "$candidate"; return 0; fi
+  done
+  return 1
+}
+
+write_page_driver() {  # <path>
+  cat > "$1" <<'JS'
+// Drives the real served board page in headless Chrome over the DevTools
+// protocol: types into the first Needs-you card, blurs it, lets several
+// self-refresh cycles pass, then reports what is still on screen.
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const [chromeBin, pageUrl, typedText, waitMsRaw, profileDir] = process.argv.slice(2);
+const waitMs = Number(waitMsRaw);
+
+const chrome = spawn(chromeBin, [
+  '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run',
+  '--no-default-browser-check', '--disable-extensions', '--disable-sync',
+  '--disable-background-networking', '--disable-features=Translate',
+  '--user-data-dir=' + profileDir, '--remote-debugging-port=0', 'about:blank',
+], { stdio: ['ignore', 'ignore', 'ignore'] });
+
+const cleanup = () => {
+  try { chrome.kill('SIGKILL'); } catch { /* already gone */ }
+  try { rmSync(profileDir, { recursive: true, force: true }); } catch { /* best effort */ }
+};
+process.on('exit', cleanup);
+
+const portFile = profileDir + '/DevToolsActivePort';
+let wsUrl = null;
+for (let i = 0; i < 200 && !wsUrl; i++) {
+  await sleep(100);
+  if (!existsSync(portFile)) continue;
+  const lines = readFileSync(portFile, 'utf8').split('\n');
+  if (lines.length >= 2 && lines[0].trim()) wsUrl = 'ws://127.0.0.1:' + lines[0].trim() + lines[1].trim();
+}
+if (!wsUrl) { console.error('chrome never published a devtools endpoint'); process.exit(3); }
+
+const ws = new WebSocket(wsUrl);
+const pending = new Map();
+const pageErrors = [];
+let nextId = 0;
+ws.addEventListener('message', (event) => {
+  const msg = JSON.parse(event.data);
+  if (msg.method === 'Runtime.exceptionThrown') {
+    pageErrors.push(msg.params?.exceptionDetails?.text || 'page exception');
+  }
+  if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+});
+await new Promise((resolve, reject) => {
+  ws.addEventListener('open', resolve, { once: true });
+  ws.addEventListener('error', () => reject(new Error('devtools websocket failed')), { once: true });
+});
+
+function call(method, params, sessionId) {
+  const id = ++nextId;
+  return new Promise((resolve, reject) => {
+    pending.set(id, (msg) => (msg.error ? reject(new Error(method + ': ' + JSON.stringify(msg.error))) : resolve(msg.result)));
+    ws.send(JSON.stringify({ id, method, params: params || {}, sessionId }));
+  });
+}
+
+const { targetId } = await call('Target.createTarget', { url: pageUrl });
+const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
+await call('Runtime.enable', {}, sessionId);
+
+async function evaluate(expression) {
+  const r = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  if (r.exceptionDetails) throw new Error('evaluate: ' + (r.exceptionDetails.text || 'threw'));
+  return r.result.value;
+}
+
+// Wait for the first Needs-you card's answer box to exist.
+let ready = false;
+for (let i = 0; i < 100 && !ready; i++) {
+  await sleep(100);
+  ready = await evaluate('!!document.querySelector(\'textarea[data-role="answer"]\')');
+}
+if (!ready) { console.error('the page never rendered an answerable card'); process.exit(4); }
+
+// Count the page's own self-refreshes so the assertion below cannot pass
+// simply because no refresh happened during the wait.
+await evaluate(`
+  window.__boardRefreshes = 0;
+  const original = window.fetch;
+  window.fetch = function (input, init) {
+    if (String(input).indexOf('/api/board') === 0) window.__boardRefreshes++;
+    return original.call(this, input, init);
+  };
+  document.querySelector('textarea[data-role="answer"]').focus();
+  true;
+`);
+await call('Input.insertText', { text: typedText }, sessionId);
+// Blur, so what is being proven is the typed text itself surviving, not just
+// a focused element being left alone.
+await evaluate('document.activeElement.blur(); true');
+
+await sleep(waitMs);
+
+const result = await evaluate(`
+  (function () {
+    const ta = document.querySelector('textarea[data-role="answer"]');
+    return JSON.stringify({
+      text: ta ? ta.value : null,
+      cards: document.querySelectorAll('.card').length,
+      refreshes: window.__boardRefreshes,
+    });
+  })()
+`);
+const parsed = JSON.parse(result);
+parsed.pageErrors = pageErrors;
+process.stdout.write(JSON.stringify(parsed) + '\n');
+process.exit(0);
+JS
+}
+
+test_typed_answer_survives_the_page_refresh() {
+  local chrome driver out typed
+  chrome=$(find_chrome) || { echo "skip: no Chrome available for the live-page refresh check"; return 0; }
+  driver="$TMP_ROOT/page-driver.mjs"
+  write_page_driver "$driver"
+  typed="A multi-sentence answer. It must still be here after the poll."
+  # 9s spans at least two of the page's own 4s refresh cycles.
+  out=$(node "$driver" "$chrome" "$BASE/?token=$TOKEN" "$typed" 9000 "$TMP_ROOT/chrome-profile" 2>"$TMP_ROOT/chrome.err") \
+    || fail "the headless page driver failed: $(cat "$TMP_ROOT/chrome.err")"
+  printf '%s' "$out" | jq -e '.pageErrors | length == 0' >/dev/null \
+    || fail "the board page raised a script error: $out"
+  printf '%s' "$out" | jq -e '.refreshes >= 2' >/dev/null \
+    || fail "fewer than two self-refresh cycles elapsed, so the check proves nothing: $out"
+  printf '%s' "$out" | jq -e --arg t "$typed" '.text == $t' >/dev/null \
+    || fail "the captain's typed answer was destroyed by the page refresh: $out"
+  pass "typed text survives several of the page's own refresh cycles"
+}
+
 test_question_answer_path_closes_the_real_record() {
   local out task_id key answer resp
   out=$(wait_for_board '.needsYou | length == 1')
@@ -179,15 +329,26 @@ test_failed_write_reports_honestly_without_internal_vocabulary() {
     || fail "re-answering an already-closed key must report sent:false: $resp"
   msg=$(printf '%s' "$resp" | jq -r '.message')
   [ -n "$msg" ] || fail "a failed write must carry a non-empty message"
+  # AGENTS.md section 9: no internal vocabulary reaches the captain, including
+  # in error strings. The guarded command's own stderr carries all of this -
+  # a state-file path, the task id, the OPEN DECISIONS listing, the resolve-key
+  # flag - so a message that still contains any of it means raw stderr is being
+  # forwarded to the screen rather than translated.
   case "$msg" in
-    *worktree*|*Worktree*|*harness*|*Harness*|*crewmate*|*teardown*)
+    *worktree*|*Worktree*|*harness*|*Harness*|*crewmate*|*teardown*|\
+    *state/*|*.status*|*board-task*|*resolve-key*|*"OPEN DECISIONS"*|*needs-decision*|\
+    *fm-send*|*fm-decision-hold*|*error:*)
       fail "a captain-facing failure message must not carry internal vocabulary: $msg" ;;
   esac
-  pass "a failed write reports honestly with a captain-facing message"
+  # The raw text is not discarded - it belongs on the board's own operator log.
+  grep -q 'fm-board: answer path failed' "$TMP_ROOT/board.err" \
+    || fail "the guarded command's real failure text must still be recorded in the board's own log"
+  pass "a failed write reports honestly with a captain-facing message, raw detail to the operator log only"
 }
 
 test_auth_gates_reading
 test_project_rows_include_dormant_and_intent
+test_typed_answer_survives_the_page_refresh
 test_question_answer_path_closes_the_real_record
 test_failed_write_reports_honestly_without_internal_vocabulary
 

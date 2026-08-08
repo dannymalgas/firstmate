@@ -23,11 +23,17 @@
 // those words; nothing else should invent a captain-facing string.
 //
 // Every write shells out to the existing guarded command (section 6.3) and
-// reports its actual exit code and stderr back to the caller - this file
-// never reimplements what fm-send.sh or fm-decision-hold.sh enforce, and
-// never claims success it did not observe (section 6.4).
+// reports its actual exit code back to the caller - this file never
+// reimplements what fm-send.sh or fm-decision-hold.sh enforce, and never
+// claims success it did not observe (section 6.4). What it never does is
+// FORWARD those commands' output: their stderr is operator-grade text full of
+// state-file paths, task ids, and internal verbs that AGENTS.md section 9
+// forbids on a captain-facing surface. The raw text goes to this process's
+// own log (an operator surface); the screen gets a plain sentence from
+// captainFailure() below saying what did not happen and what to do about it,
+// so honesty and the vocabulary rule hold at the same time.
 //
-// Two structural gaps in today's canonical contract, both disclosed here
+// Three structural gaps in today's canonical contract, all disclosed here
 // rather than silently worked around with a bespoke reader:
 //   - No per-decision timestamp exists anywhere in the schema (open
 //     decisions carry only {key,verb,summary}; even a durable captain hold
@@ -46,20 +52,36 @@
 //     which is also the real path the captain used to answer the research
 //     decision that unblocked this build. See the PR body for the full
 //     writeup; a structured options field remains open follow-on work.
+//   - No PR state exists anywhere in the schema either - a task carries only
+//     pr:{url,source}, with no checks, review, or mergeable field - so the
+//     board CANNOT know a PR is green. Spec 5.3.3 scopes its merge item to
+//     "green and waiting for approval"; the only honest way to render that
+//     with today's contract is to drop the green claim, so the card says it
+//     is waiting for the captain's approval and states plainly that the
+//     checks live on the PR itself, which they see the moment they open the
+//     link. Plumbing a real green signal was considered and rejected: it
+//     would be a per-PR network call inside a path that re-runs every few
+//     seconds, which section 6.2 rules out (unlike the project registry,
+//     which is a local file read). A snapshot-side PR-state field remains
+//     open follow-on work.
 
 import { createServer } from 'node:http';
 import { watch as fsWatch, existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, chmodSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // ---------------------------------------------------------------------------
 // Configuration - all resolved by bin/fm-board.sh and passed through the
 // environment, matching the FM_*_OVERRIDE convention every other script uses.
 // ---------------------------------------------------------------------------
 
-const SCRIPT_DIR = new URL('.', import.meta.url).pathname;
+// fileURLToPath, not URL.pathname: pathname is percent-encoded, so a checkout
+// under a directory with a space in it would resolve every sibling script to a
+// path that does not exist.
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const FM_HOME = process.env.FM_HOME || process.cwd();
 const STATE_DIR = process.env.FM_STATE_OVERRIDE || join(FM_HOME, 'state');
 const DATA_DIR = process.env.FM_DATA_OVERRIDE || join(FM_HOME, 'data');
@@ -67,11 +89,28 @@ const SNAPSHOT_SH = join(SCRIPT_DIR, 'fm-fleet-snapshot.sh');
 const SEND_SH = join(SCRIPT_DIR, 'fm-send.sh');
 const HOLD_SH = join(SCRIPT_DIR, 'fm-decision-hold.sh');
 
-const PORT = Number(process.env.FM_BOARD_PORT || 4756);
+// Every numeric knob is validated before it is used, matching
+// validate_positive_bound in bin/fm-fleet-snapshot.sh. A silent NaN here is
+// worse than a refusal: NaN would bind an arbitrary ephemeral port behind a
+// printed URL that cannot work, and a NaN poll interval would permanently
+// disable the stale-read check in degradedReasons (every comparison against
+// NaN is false), quietly defeating spec section 7.
+function requirePositiveInt(name, raw, fallback, max) {
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0 || (max !== undefined && value > max)) {
+    const bound = max === undefined ? 'a positive integer' : `an integer between 1 and ${max}`;
+    process.stderr.write(`fm-board: ${name} must be ${bound} (got "${raw}")\n`);
+    process.exit(2);
+  }
+  return value;
+}
+
+const PORT = requirePositiveInt('FM_BOARD_PORT', process.env.FM_BOARD_PORT, 4756, 65535);
 const BIND = process.env.FM_BOARD_BIND || '127.0.0.1';
 // Anchored to the watcher's own FM_POLL default (docs/enhancements/01-fleet-status-board-spec.md 6.2).
-const FALLBACK_POLL_MS = Number(process.env.FM_POLL || 15) * 1000;
-const DEBOUNCE_MS = Number(process.env.FM_BOARD_DEBOUNCE_MS || 1500);
+const FALLBACK_POLL_MS = requirePositiveInt('FM_POLL', process.env.FM_POLL, 15) * 1000;
+const DEBOUNCE_MS = requirePositiveInt('FM_BOARD_DEBOUNCE_MS', process.env.FM_BOARD_DEBOUNCE_MS, 1500);
 // Grace above FALLBACK_POLL_MS so a read landing exactly at the poll boundary
 // is not flagged stale by scheduling jitter alone.
 const STALE_GRACE_MS = 5000;
@@ -125,16 +164,46 @@ function isAuthorized(req, url) {
 const cache = {
   data: null,          // last SUCCESSFULLY parsed snapshot
   goodAtMs: null,       // when that successful read completed
-  lastError: null,       // most recent failure's message, if the LAST attempt failed
+  lastError: null,       // captain-facing sentence for the LAST attempt, if it failed
   lastAttemptOk: null,    // did the most recent attempt (good or bad) succeed?
   refreshing: false,
   measuredMs: null,      // wall-clock cost of the most recent snapshot run
 };
 
+// The board's own process log is an OPERATOR surface, not a captain-facing
+// one, so the exact command output belongs here and nowhere else. Everything
+// the page renders is written for the captain instead (AGENTS.md section 9).
+function logOperator(context, detail) {
+  const text = String(detail ?? '').replace(/\s*\n+\s*/g, ' | ').trim();
+  if (!text) return;
+  process.stderr.write(`fm-board: ${context}: ${text}\n`);
+}
+
+const SNAPSHOT_UNREACHABLE = 'The board could not read the fleet just now.';
+
+let pendingRefresh = false;
+
 function runSnapshot() {
-  if (cache.refreshing) return; // a refresh is already in flight; the fallback poll and file watch share one cache
+  // A refresh is already in flight (the fallback poll and the file watch share
+  // one cache). Remember that something changed and re-run once this one
+  // lands, instead of dropping the request: on a busy home the snapshot takes
+  // ~10s, so a debounced watch event that fires mid-run would otherwise wait
+  // for the next fallback tick and quietly reduce section 6.2's watch path to
+  // the coarse poll.
+  if (cache.refreshing) { pendingRefresh = true; return; }
   cache.refreshing = true;
   const startedAt = Date.now();
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    cache.measuredMs = Date.now() - startedAt;
+    cache.refreshing = false;
+    if (pendingRefresh) {
+      pendingRefresh = false;
+      setImmediate(runSnapshot);
+    }
+  };
   const child = spawn('bash', [SNAPSHOT_SH, '--json'], {
     env: { ...process.env, FM_HOME },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -144,8 +213,7 @@ function runSnapshot() {
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
   child.on('close', (code) => {
-    cache.measuredMs = Date.now() - startedAt;
-    cache.refreshing = false;
+    if (settled) return;
     if (code === 0) {
       try {
         const parsed = JSON.parse(stdout);
@@ -155,17 +223,22 @@ function runSnapshot() {
         cache.lastError = null;
       } catch (err) {
         cache.lastAttemptOk = false;
-        cache.lastError = `snapshot returned invalid JSON: ${err.message}`;
+        cache.lastError = SNAPSHOT_UNREACHABLE;
+        logOperator('snapshot returned unparseable output', err.message);
       }
     } else {
       cache.lastAttemptOk = false;
-      cache.lastError = stderr.trim() || `fm-fleet-snapshot.sh exited ${code}`;
+      cache.lastError = SNAPSHOT_UNREACHABLE;
+      logOperator(`snapshot exited ${code}`, stderr || '(no stderr)');
     }
+    finish();
   });
   child.on('error', (err) => {
-    cache.refreshing = false;
+    if (settled) return;
     cache.lastAttemptOk = false;
-    cache.lastError = `could not start fm-fleet-snapshot.sh: ${err.message}`;
+    cache.lastError = SNAPSHOT_UNREACHABLE;
+    logOperator('snapshot command could not start', err.message);
+    finish();
   });
 }
 
@@ -240,6 +313,14 @@ function splitHoldId(id) {
   return { originId: id.slice(0, at), key: id.slice(at + marker.length) };
 }
 
+// A backlog id is an internal identifier (AGENTS.md section 9 lists task ids
+// among the terms that never reach the captain), so a record with no title
+// gets a neutral placeholder rather than leaking its id onto the screen.
+function captainTitle(title) {
+  const text = (title || '').trim();
+  return text || 'Untitled work';
+}
+
 // Extract the recorded decision/attestation text a Done hold's body carries
 // (bin/fm-decision-hold.sh's close_captain_hold writes "Captain decision:" or
 // "Captain attestation:" followed by the text, then a blank line and
@@ -289,7 +370,7 @@ function buildNeedsYou(snapshot) {
       const since = task.backlog?.since ?? null;
       items.push({
         kind: 'question',
-        title: task.backlog?.title || task.id,
+        title: captainTitle(task.backlog?.title),
         project: task.backlog?.repo || null,
         taskId: task.id,
         key: d.key,
@@ -310,23 +391,28 @@ function buildNeedsYou(snapshot) {
     if (!split) continue; // an unrecognized hold identity is skipped, never guessed at
     const routedTo = backlog
       .filter((r) => (r.blocked_by_ids || []).includes(record.id))
-      .map((r) => ({ id: r.id, title: r.title || r.id }));
+      .map((r) => ({ id: r.id, title: captainTitle(r.title) }));
     const closePath = holdClosePath(record.body_lines);
     items.push({
       kind: closePath === 'attest' ? 'job' : 'decision',
-      title: record.title || record.id,
+      title: captainTitle(record.title),
       project: record.repo || null,
       originId: split.originId,
       decisionKey: split.key,
-      reason: record.hold_reason || record.title,
+      reason: record.hold_reason || captainTitle(record.title),
       routedTo,
       since: record.since,
       waiting: waitingLabel(record.since, snapshot.generated),
     });
   }
 
-  // 3. A green PR still sitting in flight - shown as a link, never a button
-  // (section 5.3.3; out of scope section 3 forbids a merge control here).
+  // 3. A PR still sitting in flight, waiting on the captain's approval -
+  // shown as a link, never a button (section 5.3.3; out of scope section 3
+  // forbids a merge control here). The card deliberately does NOT claim the
+  // PR is green: pr:{url,source} is the whole of today's PR contract, with no
+  // checks or mergeable field anywhere in the schema, so the card points at
+  // the PR and says the checks are there - see the third structural gap in
+  // this file's header.
   for (const task of snapshot.tasks || []) {
     if (!task.pr?.url) continue;
     const backlogRecord = backlogById.get(task.id);
@@ -334,7 +420,7 @@ function buildNeedsYou(snapshot) {
     const since = task.backlog?.since ?? null;
     items.push({
       kind: 'merge',
-      title: task.backlog?.title || task.id,
+      title: captainTitle(task.backlog?.title),
       project: task.backlog?.repo || null,
       prUrl: task.pr.url,
       since,
@@ -387,7 +473,7 @@ function buildProjectRows(snapshot, needsYouTaskIds) {
     if (!row) continue;
     row.tasks.push({
       id: task.id,
-      title: task.backlog?.title || task.id,
+      title: captainTitle(task.backlog?.title),
       word: taskWord(task, needsYouTaskIds),
     });
   }
@@ -416,8 +502,13 @@ function buildChanged(snapshot) {
   const done = (snapshot.backlog?.records || []).filter((r) => r.state === 'done');
   done.sort((a, b) => (b.completion?.date || '').localeCompare(a.completion?.date || ''));
   return done.slice(0, 8).map((r) => {
-    const split = splitHoldId(r.id);
-    if (split) {
+    // Whether this record is a captain hold is answered by the snapshot's own
+    // kind/hold_kind fields, never by its id: a perfectly ordinary task whose
+    // id merely contains "-decision-" would otherwise lose its real title,
+    // PR link, and date to a hold label it never earned. The id split stays,
+    // but only to recover the origin/key of a record already known to be one.
+    const isCaptainHold = r.kind === 'captain' && r.hold_kind === 'captain' && splitHoldId(r.id) !== null;
+    if (isCaptainHold) {
       const closePath = holdClosePath(r.body_lines);
       const text = extractClosedText(r.body_lines);
       return {
@@ -429,8 +520,14 @@ function buildChanged(snapshot) {
     }
     return {
       kind: 'landed',
-      label: `${r.title || r.id} landed`,
-      link: r.pr_url || r.report_path || null,
+      label: `${captainTitle(r.title)} landed`,
+      // Only a PR URL is offered as something to tap. A report_path is a
+      // repo-relative file path on the machine running the board, not a URL
+      // this page can serve, so it is shown as plain text (spec 8.4 allows
+      // naming a path, never offering it as the way to act) - the page gets
+      // everything else over HTTP and never assumes a shared filesystem (8.2).
+      link: r.pr_url || null,
+      path: r.pr_url ? null : (r.report_path || null),
       date: r.completion?.date || null,
     };
   });
@@ -465,7 +562,9 @@ function buildBoardView() {
       generatedAt: null,
       ageMs: null,
       refreshing: cache.refreshing,
-      reasons: [cache.lastError || 'The board has not completed a first read yet.'],
+      reasons: [cache.lastAttemptOk === false
+        ? `${cache.lastError} It has not managed a first read yet, so there is nothing to show.`
+        : 'The board has not finished its first read yet.'],
       needsYou: [],
       projects: [],
       changed: [],
@@ -512,31 +611,62 @@ function runGuarded(cmd, args) {
   });
 }
 
-// bin/fm-send.sh also runs firstmate's own supervision guard on every call
-// (worktree-tangle / stale-watcher checks) and prints its banner to stderr
-// ahead of the command's own result line, even on an otherwise-unrelated
-// failure. That banner is internal supervision language (AGENTS.md section
-// 9 forbids "worktree", "watcher", etc. on a captain-facing surface), so the
-// displayed failure is the LAST non-empty stderr line - both fm-send.sh's own
-// "error: ..." line and fm-decision-hold.sh's "fm-decision-hold: ..." line are
-// always the final thing either script prints - never the raw stderr blob.
-function failureMessage(result, fallbackLabel) {
-  const lines = result.stderr.split('\n').map((l) => l.trim()).filter(Boolean);
-  return lines.length ? lines[lines.length - 1] : `${fallbackLabel} exited ${result.code}`;
+// NOTHING a guarded command prints is fit for the captain's screen. Both
+// fm-send.sh and fm-decision-hold.sh write for an operator: state-file paths,
+// task ids, backend names, internal verbs, plus firstmate's own supervision
+// banner (worktree-tangle / stale-watcher wording) which fm-send.sh emits
+// ahead of its own result line. AGENTS.md section 9 forbids every one of
+// those on this surface, so no stderr text - not the blob, not its last line -
+// is ever forwarded.
+//
+// Instead the raw text goes to the board's own process log (an operator
+// surface, so section 6.4's honesty is preserved in full) and the screen gets
+// one plain sentence: what did not happen, and what the captain can do about
+// it. The buckets below are matched against the recognizable shapes those two
+// scripts document; anything unrecognized falls back to an honest generic
+// sentence rather than a guess dressed up as detail.
+const FAILURE_BUCKETS = [
+  {
+    test: /already durably resolved|already closed|already resolved|already done|no open decision or blocker|is not queued|is not active|is already/i,
+    say: 'This one is already settled — it must have been answered somewhere else. It should drop off the board on the next refresh.',
+  },
+  {
+    test: /but decision key|was delivered to|do not resend|delivery unconfirmed|is unknown/i,
+    say: 'It reached the work, but the board could not confirm it was recorded. Do not send it again — it needs a closer look first.',
+  },
+  {
+    test: /not sent to|not submitted to|is not resolvable|no metadata for|no backend target|is not a live|does not exist|is absent/i,
+    say: 'That work is not reachable right now, so there was nowhere to send this. Try again once it is running again.',
+  },
+  {
+    test: /timed out|timeout/i,
+    say: 'This took too long to go through and was not recorded. Try again in a moment.',
+  },
+];
+
+function captainFailure(result, context, subject) {
+  logOperator(context, result.stderr || `exited ${result.code}`);
+  const stderr = result.stderr || '';
+  for (const bucket of FAILURE_BUCKETS) {
+    if (bucket.test.test(stderr)) return bucket.say;
+  }
+  return `${subject} did not go through. Nothing on the board has changed — try again in a moment.`;
 }
 
 async function answerQuestion(body) {
   const { taskId, key, text } = body;
-  if (!taskId || !key || !text) return { sent: false, message: 'Missing task, key, or answer text.' };
+  if (!taskId || !key || !text) {
+    return { sent: false, message: 'The board is missing something it needs to send this. Refresh and try again.' };
+  }
   const oneLine = collapseToOneLine(text);
   const result = await runGuarded('bash', [SEND_SH, taskId, '--resolve-key', key, oneLine]);
-  return { sent: result.ok, message: result.ok ? 'Sent.' : failureMessage(result, 'fm-send') };
+  return { sent: result.ok, message: result.ok ? 'Sent.' : captainFailure(result, 'answer path failed', 'Your answer') };
 }
 
 async function resolveDecision(body) {
   const { originId, key, text, routedTo } = body;
   if (!originId || !key || !text || !Array.isArray(routedTo) || routedTo.length === 0) {
-    return { sent: false, message: 'Missing origin, key, decision text, or the work it unblocks.' };
+    return { sent: false, message: 'The board is missing something it needs to record this. Refresh and try again.' };
   }
   if (!existsSync(SCRATCH_DIR)) mkdirSync(SCRATCH_DIR, { recursive: true });
   const filePath = join(SCRATCH_DIR, `fm-board-decision-${process.pid}-${Date.now()}.txt`);
@@ -545,7 +675,7 @@ async function resolveDecision(body) {
     const args = [HOLD_SH, 'resolve', originId, key, '--decision-file', filePath];
     for (const id of routedTo) args.push('--routed-to', id);
     const result = await runGuarded('bash', args);
-    return { sent: result.ok, message: result.ok ? 'Recorded.' : failureMessage(result, 'fm-decision-hold.sh') };
+    return { sent: result.ok, message: result.ok ? 'Recorded.' : captainFailure(result, 'decision path failed', 'Your decision') };
   } finally {
     try { unlinkSync(filePath); } catch { /* best-effort scratch cleanup */ }
   }
@@ -553,11 +683,13 @@ async function resolveDecision(body) {
 
 async function attestJob(body) {
   const { originId, key, text, routedTo } = body;
-  if (!originId || !key || !text) return { sent: false, message: 'Missing origin, key, or what was done.' };
+  if (!originId || !key || !text) {
+    return { sent: false, message: 'The board is missing something it needs to record this. Refresh and try again.' };
+  }
   const args = [HOLD_SH, 'attest', originId, key, '--attestation', collapseToOneLine(text)];
   for (const id of routedTo || []) args.push('--routed-to', id);
   const result = await runGuarded('bash', args);
-  return { sent: result.ok, message: result.ok ? 'Recorded.' : failureMessage(result, 'fm-decision-hold.sh') };
+  return { sent: result.ok, message: result.ok ? 'Recorded.' : captainFailure(result, 'hands-on job path failed', 'Marking this done') };
 }
 
 // ---------------------------------------------------------------------------
@@ -605,17 +737,17 @@ const server = createServer(async (req, res) => {
   }
   if (req.method === 'POST' && url.pathname === '/api/answer') {
     try { sendJson(res, 200, await answerQuestion(await readJsonBody(req))); }
-    catch { sendJson(res, 400, { sent: false, message: 'Malformed request.' }); }
+    catch { sendJson(res, 400, { sent: false, message: 'The board could not read that. Refresh and try again.' }); }
     return;
   }
   if (req.method === 'POST' && url.pathname === '/api/decide') {
     try { sendJson(res, 200, await resolveDecision(await readJsonBody(req))); }
-    catch { sendJson(res, 400, { sent: false, message: 'Malformed request.' }); }
+    catch { sendJson(res, 400, { sent: false, message: 'The board could not read that. Refresh and try again.' }); }
     return;
   }
   if (req.method === 'POST' && url.pathname === '/api/attest') {
     try { sendJson(res, 200, await attestJob(await readJsonBody(req))); }
-    catch { sendJson(res, 400, { sent: false, message: 'Malformed request.' }); }
+    catch { sendJson(res, 400, { sent: false, message: 'The board could not read that. Refresh and try again.' }); }
     return;
   }
   res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -705,6 +837,7 @@ textarea { width: 100%; min-height: 72px; font: inherit; border: 1px solid var(-
 .status-msg { font-size: 0.85rem; margin-top: 6px; }
 .status-msg.fail { color: var(--stop); }
 .status-msg.ok { color: var(--good); }
+.status-msg.pending { color: var(--muted); }
 .stale-note { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
 </style>
 </head>
@@ -727,107 +860,191 @@ async function postJson(path, body) {
   return r.json();
 }
 
-function renderNeedsYou(items, ok) {
-  const el = document.getElementById('needsYou');
-  if (!items.length) {
-    // "Nothing needs you" is a reassurance, not a fact about an empty array -
-    // spec section 7 permits it ONLY on a fresh, complete read. An empty list
-    // during a degraded read says nothing at all here; the banner above
-    // already states plainly what is not known.
-    el.innerHTML = ok ? '<div class="empty">Nothing needs you</div>' : '';
-    return;
-  }
-  el.innerHTML = items.map((item, i) => cardFor(item, i)).join('');
-  items.forEach((item, i) => wireCard(item, i));
+// A card the captain is part-way through belongs to that interaction, not to
+// the background refresh. The poll below runs every few seconds; blowing the
+// section away each time would erase a half-typed answer, an open confirm
+// step, and the honest failure message that must stay on screen WITH the
+// typed text (spec 6.4). So each card carries a stable identity, and a card
+// that is being used is updated around rather than replaced - and never even
+// detached, since detaching alone drops focus and closes a phone keyboard.
+function cardKey(item) {
+  if (item.kind === 'question') return 'q|' + item.taskId + '|' + item.key;
+  if (item.kind === 'merge') return 'm|' + (item.prUrl || item.title);
+  return item.kind + '|' + item.originId + '|' + item.decisionKey;
 }
 
-function cardFor(item, i) {
+function cardBusy(card) {
+  if (!card || card.dataset.settled === '1') return false;
+  if (card.querySelector('.confirm')) return true;         // mid-confirm
+  if (card.contains(document.activeElement)) return true;  // typing right now
+  const ta = card.querySelector('[data-role="answer"]');
+  if (ta && ta.value !== '') return true;                  // typed, not yet sent
+  const st = card.querySelector('[data-role="status"]');
+  if (st && (st.classList.contains('fail') || st.classList.contains('pending'))) return true;
+  return false;
+}
+
+// Busy, or already sent successfully: either way its contents are the
+// captain's, not the poll's. A settled card keeps its confirmation on screen
+// until the underlying item actually leaves the list.
+function cardOwned(card) {
+  return cardBusy(card) || card.dataset.settled === '1';
+}
+
+function renderNeedsYou(items, ok) {
+  const el = document.getElementById('needsYou');
+  // "Nothing needs you" is a reassurance, not a fact about an empty array -
+  // spec section 7 permits it ONLY on a fresh, complete read. An empty list
+  // during a degraded read says nothing at all here; the banner above already
+  // states plainly what is not known.
+  const emptyHtml = ok ? '<div class="empty">Nothing needs you</div>' : '';
+  const existing = new Map();
+  for (const node of Array.from(el.children)) {
+    if (node.dataset && node.dataset.key) existing.set(node.dataset.key, node);
+  }
+  const owned = Array.from(existing.values()).some(cardOwned);
+
+  if (!owned) {
+    // Nothing in flight: a full rebuild is safe, and this is the only moment
+    // the longest-waiting-first ordering can be re-applied without moving a
+    // card out from under the captain.
+    if (!items.length) { el.innerHTML = emptyHtml; return; }
+    el.replaceChildren.apply(el, items.map((item) => buildCard(item, cardKey(item))));
+    return;
+  }
+
+  const wanted = items.map((item) => ({ item: item, key: cardKey(item) }));
+  const wantedKeys = new Set(wanted.map((w) => w.key));
+  for (const entry of existing) {
+    // A card still being typed into stays even if its item has left the list:
+    // an answer in progress is never yanked off the screen.
+    if (!wantedKeys.has(entry[0]) && !cardBusy(entry[1])) entry[1].remove();
+  }
+  for (const w of wanted) {
+    const prev = existing.get(w.key);
+    if (!prev || !prev.isConnected) { el.appendChild(buildCard(w.item, w.key)); continue; }
+    if (cardOwned(prev)) patchCard(prev, w.item);
+    else el.replaceChild(buildCard(w.item, w.key), prev);
+  }
+  if (!el.children.length) el.innerHTML = emptyHtml;
+}
+
+function buildCard(item, key) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.dataset.key = key;
+  card.innerHTML = cardBody(item);
+  card._item = item;
+  wireCard(card);
+  return card;
+}
+
+// Refresh the surrounding data on a card that is in use, without touching the
+// textarea, the confirm step, or the status line the captain is looking at.
+function patchCard(card, item) {
+  card._item = item;
+  const project = item.project ? item.project + ' — ' : '';
+  const set = (sel, text) => { const n = card.querySelector(sel); if (n && text != null) n.textContent = text; };
+  set('.title', project + item.title);
+  set('.waiting', item.waiting);
+  set('.reason', item.kind === 'question' ? item.summary : item.reason);
+}
+
+function cardBody(item) {
   const project = item.project ? esc(item.project) + ' — ' : '';
+  const head = \`<div class="title">\${project}\${esc(item.title)}</div>
+      <div class="waiting">\${esc(item.waiting)}</div>\`;
   if (item.kind === 'question') {
-    return \`<div class="card" data-i="\${i}">
-      <div class="kind">Question</div>
-      <div class="title">\${project}\${esc(item.title)}</div>
-      <div class="waiting">\${esc(item.waiting)}</div>
+    return \`<div class="kind">Question</div>
+      \${head}
       <div class="reason">\${esc(item.summary)}</div>
       <textarea name="answer" placeholder="Type your answer…" data-role="answer"></textarea>
       <div class="row"><button class="primary" data-role="send">Send</button></div>
-      <div class="status-msg" data-role="status"></div>
-    </div>\`;
+      <div class="status-msg" data-role="status"></div>\`;
   }
   if (item.kind === 'decision') {
-    return \`<div class="card" data-i="\${i}">
-      <div class="kind">Decision needed</div>
-      <div class="title">\${project}\${esc(item.title)}</div>
-      <div class="waiting">\${esc(item.waiting)}</div>
+    return \`<div class="kind">Decision needed</div>
+      \${head}
       <div class="reason">\${esc(item.reason)}</div>
       <textarea name="decision" placeholder="Type the decision…" data-role="answer"></textarea>
       <div class="row"><button class="primary" data-role="send">Send</button></div>
-      <div class="status-msg" data-role="status"></div>
-    </div>\`;
+      <div class="status-msg" data-role="status"></div>\`;
   }
   if (item.kind === 'job') {
-    return \`<div class="card" data-i="\${i}">
-      <div class="kind">Hands-on job</div>
-      <div class="title">\${project}\${esc(item.title)}</div>
-      <div class="waiting">\${esc(item.waiting)}</div>
+    return \`<div class="kind">Hands-on job</div>
+      \${head}
       <div class="reason">\${esc(item.reason)}</div>
       <div class="row"><button class="primary" data-role="done">I’ve done this</button></div>
-      <div class="status-msg" data-role="status"></div>
-    </div>\`;
+      <div class="status-msg" data-role="status"></div>\`;
   }
   if (item.kind === 'merge') {
-    return \`<div class="card" data-i="\${i}">
-      <div class="kind">Waiting for your word to merge</div>
-      <div class="title">\${project}\${esc(item.title)}</div>
-      <div class="waiting">\${esc(item.waiting)}</div>
-      <div class="row"><a class="btn" href="\${esc(item.prUrl)}" target="_blank" rel="noopener">Open the PR</a></div>
-    </div>\`;
+    // No claim that this PR is green - nothing in the fleet contract says so.
+    // It is waiting for the captain's approval, and its checks are on the PR
+    // itself, which they see the moment they open it. A link, never a button.
+    return \`<div class="kind">Waiting for your approval</div>
+      \${head}
+      <div class="reason">Its checks are on the PR itself — open it to see where they stand.</div>
+      <div class="row"><a class="btn" href="\${esc(item.prUrl)}" target="_blank" rel="noopener">Open the PR</a></div>\`;
   }
   return '';
 }
 
-function wireCard(item, i) {
-  const card = document.querySelector('.card[data-i="' + i + '"]');
-  if (!card) return;
+function wireCard(card) {
   const statusEl = card.querySelector('[data-role="status"]');
-  const setStatus = (ok, msg) => { statusEl.textContent = msg; statusEl.className = 'status-msg ' + (ok ? 'ok' : 'fail'); };
+  const setStatus = (state, msg) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.className = 'status-msg ' + state;
+  };
+  const ta = card.querySelector('[data-role="answer"]');
+  const closeConfirm = () => { const open = card.querySelector('.confirm'); if (open) open.remove(); };
+  // The confirm step promises to show EXACTLY what will be sent, so editing
+  // the text behind it retires it rather than letting an older wording be
+  // sent from under the visible one.
+  if (ta) ta.addEventListener('input', closeConfirm);
+
+  const send = async (payloadFor) => {
+    setStatus('pending', 'Sending…');
+    const result = await postJson(payloadFor.path, payloadFor.body);
+    if (result.sent) {
+      card.dataset.settled = '1';
+      setStatus('ok', result.message);
+      refresh();
+    } else {
+      // Honest, and the typed text stays exactly where it is.
+      setStatus('fail', result.message);
+    }
+  };
 
   const sendBtn = card.querySelector('[data-role="send"]');
   if (sendBtn) {
     sendBtn.addEventListener('click', () => {
-      const ta = card.querySelector('[data-role="answer"]');
+      if (card.querySelector('.confirm')) return;
       const text = ta.value.trim();
       if (!text) return;
-      if (!card.querySelector('.confirm')) {
-        const box = document.createElement('div');
-        box.className = 'confirm';
-        box.innerHTML = '<div>Send exactly this?</div><div style="margin:6px 0;white-space:pre-wrap">' + esc(text) + '</div>' +
-          '<div class="row"><button class="primary" data-role="confirm">Yes, send</button><button data-role="cancel">Cancel</button></div>';
-        card.appendChild(box);
-        box.querySelector('[data-role="cancel"]').addEventListener('click', () => box.remove());
-        box.querySelector('[data-role="confirm"]').addEventListener('click', async () => {
-          box.remove();
-          setStatus(true, 'Sending…');
-          let result;
-          if (item.kind === 'question') {
-            result = await postJson('/api/answer', { taskId: item.taskId, key: item.key, text });
-          } else {
-            result = await postJson('/api/decide', { originId: item.originId, key: item.decisionKey, text, routedTo: (item.routedTo || []).map((r) => r.id) });
-          }
-          if (result.sent) { setStatus(true, result.message); refresh(); }
-          else { setStatus(false, 'Did not land: ' + result.message); /* typed text stays on screen */ }
-        });
-      }
+      const box = document.createElement('div');
+      box.className = 'confirm';
+      box.innerHTML = '<div>Send exactly this?</div><div style="margin:6px 0;white-space:pre-wrap">' + esc(text) + '</div>' +
+        '<div class="row"><button class="primary" data-role="confirm">Yes, send</button><button data-role="cancel">Cancel</button></div>';
+      card.appendChild(box);
+      box.querySelector('[data-role="cancel"]').addEventListener('click', () => box.remove());
+      box.querySelector('[data-role="confirm"]').addEventListener('click', () => {
+        box.remove();
+        const item = card._item;
+        if (item.kind === 'question') {
+          send({ path: '/api/answer', body: { taskId: item.taskId, key: item.key, text: text } });
+        } else {
+          send({ path: '/api/decide', body: { originId: item.originId, key: item.decisionKey, text: text, routedTo: (item.routedTo || []).map((r) => r.id) } });
+        }
+      });
     });
   }
 
   const doneBtn = card.querySelector('[data-role="done"]');
   if (doneBtn) {
-    doneBtn.addEventListener('click', async () => {
-      setStatus(true, 'Sending…');
-      const result = await postJson('/api/attest', { originId: item.originId, key: item.decisionKey, text: 'Done from the fleet status board.', routedTo: (item.routedTo || []).map((r) => r.id) });
-      if (result.sent) { setStatus(true, result.message); refresh(); }
-      else setStatus(false, 'Did not land: ' + result.message);
+    doneBtn.addEventListener('click', () => {
+      const item = card._item;
+      send({ path: '/api/attest', body: { originId: item.originId, key: item.decisionKey, text: 'Done from the fleet status board.', routedTo: (item.routedTo || []).map((r) => r.id) } });
     });
   }
 }
@@ -846,7 +1063,12 @@ function renderChanged(rows) {
   if (!rows.length) { el.innerHTML = '<div>Nothing yet.</div>'; return; }
   el.innerHTML = rows.map((r) => {
     if (r.kind === 'landed') {
-      return '<div>' + esc(r.date || '') + ' — ' + esc(r.label) + (r.link ? ' — <a href="' + esc(r.link) + '" target="_blank" rel="noopener">open</a>' : '') + '</div>';
+      // A PR URL is tappable; a write-up path is only ever named, since this
+      // page has no filesystem in common with the machine serving it.
+      const tail = r.link
+        ? ' — <a href="' + esc(r.link) + '" target="_blank" rel="noopener">open</a>'
+        : (r.path ? ' — the write-up is saved at ' + esc(r.path) : '');
+      return '<div>' + esc(r.date || '') + ' — ' + esc(r.label) + tail + '</div>';
     }
     return '<div>' + esc(r.date || '') + ' — ' + esc(r.label) + (r.detail ? ': ' + esc(r.detail) : '') + '</div>';
   }).join('');

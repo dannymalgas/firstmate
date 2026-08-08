@@ -32,13 +32,22 @@
 # Either function on a missing registry file prints nothing.
 #
 # Grammar assumptions (matching the pre-extraction parser this replaces):
-# single-space-separated tokens on the entry line, a mode bracket that starts
-# with "[" immediately after the name when present, and an intent
-# continuation line is any indented line beginning "intent:" that appears
-# before the next "- <name>" entry line - blank lines and other prose between
-# them are skipped, never treated as ending the association, matching the
-# owner's documented lenience: a continuation line is invisible to the parser
-# only because it does not itself begin with a dash.
+# whitespace-separated tokens on the entry line, a mode bracket that is the
+# first token after the name when present, and an intent continuation line is
+# any indented line beginning "intent:" that appears before the next
+# "- <name>" entry line - blank lines and other prose between them are
+# skipped, never treated as ending the association, matching the owner's
+# documented lenience: a continuation line is invisible to the parser only
+# because it does not itself begin with a dash.
+#
+# Spacing is not part of the grammar. data/projects.md is hand-edited, so an
+# indented entry or a double space after the dash must parse exactly like the
+# canonical form - the pre-extraction parser tested the bracket by FIELD
+# ($3 ~ /^\[/), which awk's default splitting already makes spacing-agnostic.
+# The parse below therefore locates the name and the bracket by token, never
+# by a byte offset into $0 (which still carries the line's original
+# whitespace); a fixed-offset read silently mis-parsed such a line as an
+# unbracketed no-mistakes/off entry and swallowed the bracket into <desc>.
 #
 # set -u / set -e safe. No side effects on source.
 
@@ -50,23 +59,32 @@ fm_project_registry_parse() {  # <registry-file> <lookup|dump> [<name>]
     BEGIN { fs31 = sprintf("%c", 31); n = 0; current = "" }
     $1 == "-" && NF >= 2 {
       name = $2
-      rest = substr($0, 4 + length(name))
-      mode = "no-mistakes"; yolo = "off"; bracket = ""
-      if (rest ~ /^\[/) {
-        s = ""
+      # Everything after the name token, found by stripping the leading
+      # whitespace and the "- " lead-in rather than by a fixed offset, so an
+      # indented or loosely spaced entry parses identically.
+      rest = $0
+      sub(/^[ \t]+/, "", rest)
+      sub(/^-[ \t]+/, "", rest)
+      rest = substr(rest, length(name) + 1)
+      sub(/^[ \t]+/, "", rest)
+      mode = "no-mistakes"; yolo = "off"
+      if ($3 ~ /^\[/) {
+        inner = ""
         for (i = 3; i <= NF; i++) {
-          s = s (s == "" ? "" : " ") $i
+          inner = inner (inner == "" ? "" : " ") $i
           if ($i ~ /\]$/) break
         }
-        bracket = s
-        inner = bracket
         gsub(/^\[|\]$/, "", inner)
         k = split(inner, a, " ")
         if (a[1] != "" && a[1] != "+yolo") mode = a[1]
         for (j = 1; j <= k; j++) if (a[j] == "+yolo") yolo = "on"
-        rest = substr(rest, length(bracket) + 2)
+        # The bracket ends at its closing "]" in the line itself, wherever the
+        # hand-written spacing put it - not at length(joined-tokens).
+        close_at = index(rest, "]")
+        rest = close_at > 0 ? substr(rest, close_at + 1) : ""
+        sub(/^[ \t]+/, "", rest)
       }
-      if (rest ~ /^- /) rest = substr(rest, 3)
+      sub(/^-[ \t]+/, "", rest)
       added = ""; desc = rest
       if (match(rest, /\(added [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[ \t]*$/)) {
         added = substr(rest, RSTART + 7, 10)
