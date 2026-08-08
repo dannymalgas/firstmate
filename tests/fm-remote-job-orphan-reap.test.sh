@@ -61,6 +61,16 @@ wait_child() { # <pid> <seconds>
   return 1
 }
 
+# Wait up to <seconds> for <path> to exist; 0 when it does.
+wait_path() { # <path> <seconds>
+  local path=$1 deadline=$(( $(date +%s) + $2 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    [ -e "$path" ] && return 0
+    sleep 0.1
+  done
+  [ -e "$path" ]
+}
+
 # --- a real worker fixture, launched exactly the way fm-on's Linux start does -
 
 # build_remote_root <dir>: a minimal but genuine Firstmate code root carrying
@@ -188,3 +198,39 @@ pass "the reaper stops an abandoned worker's whole tree"
 out=$("$REAPER" 2>&1) || fail "a repeat reaper run failed: $out"
 assert_not_contains "$out" "$STALE" "the reaper reported an already-stopped worker"
 pass "the reaper is idempotent"
+
+# --- a signalled worker that has no ownership lock left ----------------------
+#
+# The deterministic core of case 1's TERM assertion. A worker marks its own
+# ownership quarantined inside its lock directory before it stops, so a worker
+# whose lock directory is gone - the state a removed state root leaves behind,
+# exactly what case 1 does before it signals - can never write that marker. A
+# shutdown that merely re-armed its trap there would ignore that TERM and every
+# later one, while a routine poll's fm_remote_job_prepare_state quietly
+# recreates the state root whose absence was the only other thing that would
+# have stopped it: an unstoppable worker at ppid 1, which is the leak this file
+# exists to pin. Case 1 only reaches that state when its signal wins that race;
+# removing the lock alone reaches it every run.
+
+CASE3="$TMP_ROOT/case3"
+mkdir -p "$CASE3/account"
+build_remote_root "$CASE3/remote-root"
+LOCKLESS=$(start_worker "$CASE3/remote-root" "$CASE3/account" "$CASE3/remote-jobs") ||
+  fail "could not start the lock-removal fixture worker"
+track "$LOCKLESS"
+# worker.pid is published only after the serving child holds the lock and has
+# armed its signal handler, so waiting for it removes both startup races.
+wait_path "$CASE3/remote-jobs/worker.pid" 20 ||
+  fail "the lock-removal fixture worker never published a serving child pid"
+LOCKLESS_SERVE=$(cat "$CASE3/remote-jobs/worker.pid")
+case "$LOCKLESS_SERVE" in ''|*[!0-9]*) fail "the published serving child pid is not a pid" ;; esac
+[ -d "$CASE3/remote-jobs/worker.lock" ] ||
+  fail "the fixture worker published a pid without holding its ownership lock"
+rm -rf "$CASE3/remote-jobs/worker.lock"
+kill -TERM "$LOCKLESS_SERVE" 2>/dev/null || true
+wait_gone "$LOCKLESS_SERVE" 15 ||
+  fail "a serving child whose ownership lock was removed ignored TERM"
+alive "$LOCKLESS" || fail "the supervisor did not survive its serving child's signalled stop"
+wait_child "$LOCKLESS" 20 ||
+  fail "the supervisor did not respawn after a lockless serving child stopped"
+pass "a serving child whose ownership lock is gone still stops on TERM"
