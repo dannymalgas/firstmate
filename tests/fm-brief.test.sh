@@ -777,6 +777,14 @@ test_scratch_directory_rule_in_all_scaffolds() {
       "ship ($mode) brief missing the task-private scratch directory rule"
     assert_grep "9. Any scratch file you need outside this worktree belongs in your task-private scratch directory," "$brief" \
       "ship ($mode) brief did not add the scratch rule as rule 9, after the no-mistakes daemon rule"
+    # Rule 2's enumeration of what may be written outside the worktree is
+    # load-bearing (see the captain-action assertions above), so it must name the
+    # scratch root too. A worker resolving a rule-2/rule-9 contradiction in favour
+    # of the hard boundary falls back to inventing the bare /tmp path rule 9 exists
+    # to eliminate.
+    # shellcheck disable=SC2016  # the literal, unexpanded env var is exactly what must render
+    assert_grep '2. Stay inside this worktree; the only files you may write outside it are the status file below and scratch files under your own `$FM_TASK_TMP` (rule 9).' "$brief" \
+      "ship ($mode) rule 2 still contradicts rule 9 about writes outside the worktree"
   done
 
   id="brief-scratch-scout"
@@ -788,6 +796,9 @@ test_scratch_directory_rule_in_all_scaffolds() {
     "scout brief missing the task-private scratch directory rule"
   assert_grep "9. Any scratch file you need outside this worktree belongs in your task-private scratch directory," "$brief" \
     "scout brief did not add the scratch rule as rule 9, after the no-mistakes daemon rule"
+  # shellcheck disable=SC2016  # the literal, unexpanded env var is exactly what must render
+  assert_grep '2. Stay inside this worktree; the only files you may write outside it are the report, the status file below, and scratch files under your own `$FM_TASK_TMP` (rule 9).' "$brief" \
+    "scout rule 2 still contradicts rule 9 about writes outside the worktree"
 
   id="brief-scratch-sm"
   FM_HOME="$home" FM_SECONDMATE_CHARTER='sample domain' \

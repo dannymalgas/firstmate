@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Behavior tests for per-task GOTMPDIR support (fm-gotmp).
 #
-# fm-spawn gives each task a temp root /tmp/fm-<id>/ with Go's build temp nested at
-# gotmp/, exports GOTMPDIR into the crewmate pane, and records tasktmp= in the task's
-# meta. The same root is also exported whole as FM_TASK_TMP for any other worker
-# scratch file (see the generated brief's "task-private scratch directory" rule).
-# fm-teardown reads tasktmp= and removes the whole root on cleanup.
+# fm-spawn gives each task a temp root /tmp/fm-<hometag>-<id>/ with Go's build temp
+# nested at gotmp/, exports GOTMPDIR into the crewmate pane, and records tasktmp= in
+# the task's meta. The same root is also exported whole as FM_TASK_TMP for any other
+# worker scratch file (see the generated brief's "task-private scratch directory"
+# rule), and it is home-tagged (bin/fm-backend-hometag-lib.sh) because /tmp is one
+# machine-global namespace: without the tag, two firstmate homes whose task ids
+# collide would share it, and either home's teardown would delete the other's live
+# scratch. fm-teardown reads tasktmp= and removes the whole root on cleanup.
 #
 # These tests exercise fm-teardown directly as a subprocess against a fake FM_HOME/FM_ROOT
 # built so the real script resolves into it, with stub helper scripts.

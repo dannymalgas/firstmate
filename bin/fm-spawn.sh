@@ -207,6 +207,11 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# Sourced directly (not just via the cmux/zellij adapters that also use it) because
+# the per-task temp root below needs the home tag on EVERY backend. Safe after the
+# FM_HOME/FM_ROOT resolution above, which is the lib's stated precondition.
+# shellcheck source=bin/fm-backend-hometag-lib.sh
+. "$SCRIPT_DIR/fm-backend-hometag-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -1868,15 +1873,25 @@ if [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   validate_spawn_worktree "treehouse get" "$T"
 fi
 
-# Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
-# create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole root.
-# Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
+# Per-task temp root: /tmp/fm-<hometag>-<id>/ with Go's build temp nested at gotmp/.
+# Go won't create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole
+# root. Nested (not a bare <root>/gotmp) so other per-task temp can live alongside
 # later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
 # targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
 # The root itself is also exported whole as FM_TASK_TMP (see the pre-launch export
 # below) so the worker has one place for any OTHER scratch file, instead of
 # inventing a bare /tmp path that a concurrent task's worker can collide with.
-TASK_TMP="/tmp/fm-$ID"
+# Home-tagged because the id alone does NOT make the path task-private: /tmp is one
+# machine-global namespace shared by every firstmate home on the box, exactly the
+# shape bin/fm-backend-hometag-lib.sh exists for. Two homes (a primary plus a
+# secondmate, or two independent installations) whose task ids happen to collide
+# would otherwise be handed the same "private" root, and either one's teardown -
+# which rm -rf's the recorded tasktmp= - would delete the other's live scratch.
+# Cleared, not merged: the duplicate-launch guard above only proceeds for a dead
+# endpoint, so a recovery respawn reuses this id, and inheriting the previous
+# attempt's verification artifacts would let the new worker read them as its own.
+TASK_TMP="/tmp/fm-$(fm_backend_hometag)-$ID"
+rm -rf "$TASK_TMP"
 mkdir -p "$TASK_TMP/gotmp"
 
 # Per-harness turn-end hook where enabled: a file that touches

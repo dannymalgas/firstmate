@@ -470,8 +470,9 @@ test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails() {
 }
 
 test_spawn_writes_orca_metadata_and_launches_harness() {
-  local proj wt data state config id out log
+  local proj wt data state config id out log task_tmp
   id="orcaspawnz1"
+  task_tmp=$(fm_test_task_tmp "$id")
   proj="$TMP_ROOT/spawn-project"
   wt="$TMP_ROOT/spawn-wt"
   data="$TMP_ROOT/spawn-data"
@@ -483,6 +484,12 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   touch "$state/.last-watcher-beat"
   orca_case spawn
   log="$LOG"
+  # Stand in for a recovery respawn's leftovers: the duplicate-launch guard lets a
+  # dead endpoint respawn under the SAME id, and inheriting the previous attempt's
+  # artifacts would let the new worker read them as its own verification output.
+  fm_test_rm_task_tmp "$id"
+  mkdir -p "$task_tmp/gotmp"
+  printf 'previous attempt\n' > "$task_tmp/changed-run.log"
   printf '1\n' > "$RESP/1.exit"
   printf '{"ok":true,"result":{"repo":{"id":"repo-spawn"}}}\n' > "$RESP/2.out"
   printf '{"ok":true,"result":{"worktree":{"id":"wt-spawn","path":"%s"},"terminal":{"handle":"term-spawn"}}}\n' "$wt" > "$RESP/3.out"
@@ -500,11 +507,22 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   assert_grep "worktree=$wt" "$state/$id.meta" "meta missing Orca worktree path"
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create' \
     "spawn should reuse the implicit terminal returned by Orca worktree creation"
-  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text'$'\x1f''export GOTMPDIR=/tmp/fm-orcaspawnz1/gotmp'$'\x1f''--enter'$'\x1f''--json' \
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text'$'\x1f''export GOTMPDIR='"$task_tmp"'/gotmp'$'\x1f''--enter'$'\x1f''--json' \
     "spawn did not export GOTMPDIR through the Orca terminal"
   assert_contains "$(cat "$log")" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions" \
     "spawn did not send the selected harness launch command through Orca"
-  rm -rf "/tmp/fm-$id"
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text'$'\x1f''export FM_TASK_TMP='"$task_tmp"$'\x1f''--enter'$'\x1f''--json' \
+    "spawn did not export the task-private scratch root through the Orca terminal"
+  assert_grep "tasktmp=$task_tmp" "$state/$id.meta" "meta missing the task temp root"
+  # /tmp is machine-global, so the id alone cannot make the root task-private: the
+  # path must carry the home tag that keeps two homes' same-id tasks apart.
+  [ "$task_tmp" != "/tmp/fm-$id" ] \
+    || fail "the per-task temp root is still keyed only by task id, not home-scoped"
+  assert_absent "/tmp/fm-$id" "spawn used the un-home-scoped bare /tmp/fm-<id> root"
+  assert_absent "$task_tmp/changed-run.log" \
+    "spawn inherited a previous attempt's scratch instead of clearing the temp root"
+  assert_present "$task_tmp/gotmp" "spawn did not create its Go temp directory"
+  fm_test_rm_task_tmp "$id"
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
 }
 
