@@ -4,6 +4,10 @@ Assembled from the wayfinder map [dannymalgas/firstmate#1](https://github.com/da
 
 Origin: [`00-initial-prompt.md`](00-initial-prompt.md).
 
+**Status: built.**
+[`bin/fm-board.sh`](../../bin/fm-board.sh) starts it and [`bin/fm-board.mjs`](../../bin/fm-board.mjs) is the one process; both headers own the mechanics (flags, ports, bind address, secret file), [`../scripts.md`](../scripts.md) lists them in the toolbelt, and `tests/fm-board.test.sh` pins the behavior.
+This document stays the design and the tickets' reasoning; where the build had to depart from an assumption written here, the affected section says so rather than leaving the assumption to read as shipped.
+
 ---
 
 ## 1. What this is
@@ -18,7 +22,7 @@ A visual surface, run beside a firstmate home and reached from the captain's pho
 
 The captain can **answer from the board** — pick an option, write their own reply, or mark a hands-on job done. Nothing more.
 
-**It is a reader, not new plumbing.** `bin/fm-fleet-snapshot.sh --json` (schema `fm-fleet-snapshot.v1`) already carries everything above once the two prerequisites in §2 are recorded, and both have now shipped. `bin/fm-fleet-view.sh` proves a ~90-line `jq` filter renders it completely. **Nothing here re-parses raw state files.**
+**It is a reader, not new plumbing.** `bin/fm-fleet-snapshot.sh --json` (schema `fm-fleet-snapshot.v1`) carries everything above once the two prerequisites in §2 are recorded *and the snapshot exposes them*, which for the project registry took one additive snapshot field the board's own build added (§2.2). `bin/fm-fleet-view.sh` proves a ~90-line `jq` filter renders it completely. **Nothing here re-parses raw state files.**
 
 **Build, don't adopt** ([#2](https://github.com/dannymalgas/firstmate/issues/2)). No supported runtime ships a fleet board; every purpose-built agent dashboard insists on owning agent lifecycle; every generic kanban insists on owning a write-side card model. Claude Code's Agent View is the closest and is scoped to its own sessions with no external-feed door.
 
@@ -47,7 +51,11 @@ One line per project saying what finishing it gets the captain - *"once done I c
 - **Upkeep** - firstmate proposing a revision when a project's work changes character, and the file staying hand-editable - is owned by the [`project-management` skill](../../.agents/skills/project-management/SKILL.md).
 - **Never in the project's own repo** - `AGENTS.md` §6 keeps captain-private strategy out of project memory.
 
-The board reads the line as the project row's intent (§5.1) and adds nothing to that contract.
+The board reads the line as the project row's intent (§5.1) and adds nothing to that format.
+
+**What #11 did not cover.** Shipping it taught `bin/fm-project-mode.sh` and the `project-management` skill the registry format, but the snapshot the board reads never opened `data/projects.md` at all, so the project row's own entity (name, intent, present even when dormant) had no source.
+The board's build closed that with an additive `project_registry` field in `bin/fm-fleet-snapshot.sh`, whose header owns the field shape, the absent-registry representation, and why the schema id did not bump.
+The parse itself moved into the one shared grammar in [`bin/fm-project-registry-lib.sh`](../../bin/fm-project-registry-lib.sh), which `bin/fm-project-mode.sh`'s single-project lookup now delegates to as well, so a lookup and a whole-registry dump cannot drift into two dialects.
 
 ---
 
@@ -112,12 +120,16 @@ None of these are firstmate's internal names. The board is a captain-facing surf
 ### 5.3 Three kinds of "Needs you"
 
 1. **A question** — options to tap, plus a free-text field. Answered on the board.
+   *As built:* no captain decision carries structured options anywhere in the schema, so every question offers the free-text path only (§10).
 2. **A hands-on job** — the ordered steps, and a single *"I've done this"*. Answered on the board.
 3. **Green and waiting for approval to merge** — shown with **the PR link, not a button**. Per-project: a project carrying standing merge authority rarely produces one; a project without it will.
+   *As built:* nothing in the schema says whether a PR's checks passed, so the card cannot claim green; it presents the PR as waiting for the captain's approval, says plainly that the checks live on the PR itself, and lets the link answer the question (§10).
 
 ### 5.4 Ordering and the empty state
 
 **Longest-waiting first** within *Needs you* — the item blocking longest is the one quietly costing the most. Waiting time is shown on every item so the ordering is legible.
+
+*As built:* no per-decision timestamp exists in the schema, so both the order and the shown waiting time come from the day-granularity `since` date on the item's underlying backlog record, the coarsest honest signal available; an item with no resolvable date sorts last and shows no age rather than being fabricated to the front (§10).
 
 When nothing needs the captain, the section says **"Nothing needs you"** plainly and the project rows follow. It is not collapsed: absence would be indistinguishable from a broken board, and this is the state the captain should see most of the time. It is the most valuable thing the board can say. See §7 for when it is *not* allowed to appear.
 
@@ -153,6 +165,10 @@ Preferred over `python3 -m http.server` because python3 is only optionally prese
 3. **Fallback re-run every ~15s**, anchored to the watcher's own `FM_POLL` default — catching what a file watch cannot see: dead endpoints (which leave no on-disk trace), cross-home drift, missed events.
 
 Measured floor: **~1.26–1.3s** on a quiet home (3 tasks, 0 second mates). A third is per-task `fm-crew-state.sh`; most of the rest is fork overhead across ~80 `jq` invocation sites.
+
+*As built:* re-measured on the live captain home once the board existed, one refresh costs **~9.2–10.4s** across five runs, with five live ship tasks under no-mistakes validation and still no second mates.
+The per-task cost this ticket flagged as its biggest unmeasured unknown is therefore real and scales with live tasks, not with homes.
+The debounce, the fallback poll, and "slow is not broken" (§7) already absorb it, and the board does not tighten the loop or take a cheaper dishonest read to compensate.
 
 **There is no cheaper honest read.** `fm-bearings-snapshot.sh` shells out to the full snapshot first and measures *more*. `FM_SNAPSHOT_SECONDMATES=0` **lifts** the cap rather than skipping the fan-out. **Do not tight-poll** and **do not build a bespoke reader** outside the canonical contract.
 
@@ -208,6 +224,8 @@ Reading is covered too because the page renders private project names, branches,
 
 Otherwise the section states plainly what is not known — *"Couldn't reach the fleet 4 minutes ago — showing the last good read"* — and the rest of the board renders beneath it. **Only the reassurance is withheld**, because that line's entire value is not having to think about it.
 
+This is one rule reaching every path that can leave the board unable to confirm its data is current, including the page losing its own connection to the board's server, which is not a snapshot failure but is just as much a reason not to promise the captain that nothing needs them.
+
 **Partial pictures are shown and labelled.** The snapshot distinguishes *unreadable* from *partial* and keeps trustworthy surfaces when only one part fails; the board honours that rather than discarding a whole picture.
 
 **`unknown` gets its own treatment** — it does not fold into any of the six words. "Building" and "Stopped" are claims; `unknown` is the absence of one. It reads as *can't tell right now*. This is not exotic: `endpoint.exists` is a live probe and a crashed pane leaves no on-disk trace.
@@ -252,6 +270,14 @@ Console errors and failed network requests count as failures.
 
 ---
 
-## 10. Known gap, not yet specified
+## 10. Known gaps, not yet specified
 
 **Cross-home refresh cost.** The snapshot's second-mate fan-out (`bin/fm-fleet-snapshot.sh:1140-1304`) is a sequential loop with per-call timeouts (8s structured summary, 2s parent activity, 2s terminal evidence) and **no aggregate deadline**. At the default cap of 20, a fleet of slow or unreachable homes could make one refresh take minutes. Harmless today — no second mates are registered — and it becomes real the moment one is. The fix lives in that loop, not in the board.
+
+**Three fields `fm-fleet-snapshot.v1` does not carry.** Each one costs the board a capability specified above, each is disclosed on screen and in `bin/fm-board.mjs`'s header rather than worked around with a bespoke reader or a fabricated value, and each is its own follow-on piece of work in the snapshot, not in the board:
+
+- **No per-decision timestamp** anywhere in the schema, which is what leaves *Needs you* ordering on a day-granularity backlog date (§5.4).
+- **No structured options** for a captain decision, which is what leaves every question free-text only (§5.3).
+- **No PR checks or mergeable state**, which is what stops the board claiming a PR is green (§5.3).
+  Plumbing it was considered and rejected here: unlike the project registry, which is a local file read, it is a per-PR network call inside a path that re-runs every few seconds, which §6.2 already rules out.
+  A true green signal is its own piece of work, with its own caching and failure story.
