@@ -18,6 +18,11 @@
 # holds, and `hold` is the same command for either. They diverge only in how they
 # close: a decision closes with `resolve` (a written decision), an action closes
 # with `attest` (a done-attestation - "I clicked the button" is not a decision).
+# Which close path applies is RECORDED at hold time by `--close-with`, never
+# inferred: the hold body carries a `Close path:` stamp, `resolve` refuses an
+# action hold, and `attest` refuses a decision hold. `--close-with` defaults to
+# `resolve`, and a hold with no stamp is read as a decision, so the lower-bar
+# attestation path can never close a captain decision.
 # Origin ids and decision/action keys must already be privacy-safe slugs.
 # Repeating `hold` with the same identity is idempotent. A different key creates a
 # different backlog identity. All backlog mutations run in the active FM_HOME,
@@ -27,7 +32,8 @@
 # Usage:
 #   fm-decision-hold.sh id <origin-id> <decision-key>
 #   fm-decision-hold.sh hold <origin-id> <decision-key> \
-#     --title <title> --reason <reason> [--repo <repo>]
+#     --title <title> --reason <reason> [--repo <repo>] \
+#     [--close-with <resolve|attest>]
 #   fm-decision-hold.sh complete <origin-id> (--none | <decision-key>...)
 #   fm-decision-hold.sh verify <origin-id>
 #   fm-decision-hold.sh resolve <origin-id> <decision-key> \
@@ -59,6 +65,11 @@
 # decision/attestation text and routed set against an already-closed hold succeeds
 # without duplicating the write; a changed decision, attestation, or routed set
 # against an already-closed hold is rejected.
+#
+# `resolve` and `attest` are one implementation (close_captain_hold) parameterized
+# by close path, so identity construction, drift rejection, dependency-edge
+# clearing, close ordering, and fail-safe-open-on-partial-failure cannot drift
+# between them. Only the required inputs and the body labels differ.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -192,22 +203,44 @@ verify_hold_active() {  # <hold-id>
   [ "$hold_kind" = captain ] || fail "backlog item $id is not held for the captain"
 }
 
-verify_hold_resolved() {  # <hold-id>
-  local id=$1 show state kind body
-  show=$(task_show "$id") || return 1
-  state=$(show_field "$show" state)
-  kind=$(show_field "$show" kind)
-  body=$(show_field "$show" body)
-  [ "$state" = "done" ] || return 1
-  [ "$kind" = captain ] || return 1
-  case "$body" in
-    *"Resolution recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
+# The only place the two close paths differ in wording. Every other difference
+# between `resolve` and `attest` is a required input, not behavior.
+close_path_label() {  # <resolve|attest> <record|digest|text|noun|hold|past>
+  case "$1:$2" in
+    resolve:record) printf 'Resolution\n' ;;
+    resolve:digest) printf 'Decision digest\n' ;;
+    resolve:text)   printf 'Captain decision\n' ;;
+    resolve:noun)   printf 'captain decision\n' ;;
+    resolve:hold)   printf 'captain decision\n' ;;
+    resolve:past)   printf 'resolved\n' ;;
+    attest:record)  printf 'Attestation\n' ;;
+    attest:digest)  printf 'Attestation digest\n' ;;
+    attest:text)    printf 'Captain attestation\n' ;;
+    attest:noun)    printf 'captain attestation\n' ;;
+    attest:hold)    printf 'captain hands-on action\n' ;;
+    attest:past)    printf 'attested\n' ;;
+    *) fail "unknown captain-hold close path: $1" ;;
   esac
-  return 1
 }
 
-verify_hold_attested() {  # <hold-id>
-  local id=$1 show state kind body
+# The close path a hold was RAISED for, read from its body. `hold --close-with
+# attest` stamps `Close path: attest`; anything else - including a hold created
+# before the stamp existed - is a captain decision, so `attest` can never become a
+# lower-bar close path for a genuine decision. Once a close path has written its
+# own record that label is authoritative, which is what makes a partially-failed
+# close resumable by its own command and only its own command.
+hold_close_path() {  # <hold-body>
+  case "$1" in
+    *"Attestation recorded by fm-decision-hold."*) printf 'attest\n' ;;
+    *"Resolution recorded by fm-decision-hold."*) printf 'resolve\n' ;;
+    *"Close path: attest"*) printf 'attest\n' ;;
+    *) printf 'resolve\n' ;;
+  esac
+}
+
+verify_hold_closed() {  # <hold-id> <resolve|attest>
+  local id=$1 path=$2 show state kind body record
+  record=$(close_path_label "$path" record)
   show=$(task_show "$id") || return 1
   state=$(show_field "$show" state)
   kind=$(show_field "$show" kind)
@@ -215,13 +248,13 @@ verify_hold_attested() {  # <hold-id>
   [ "$state" = "done" ] || return 1
   [ "$kind" = captain ] || return 1
   case "$body" in
-    *"Attestation recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
+    *"$record recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
   esac
   return 1
 }
 
 verify_hold_durable() {  # <hold-id>
-  local id=$1 show state held kind hold_kind body
+  local id=$1 show state held kind hold_kind body resolved_record attested_record
   show=$(task_show "$id") || fail "captain decision $id is absent from $FM_HOME/data/backlog.md"
   state=$(show_field "$show" state)
   held=$(show_field "$show" held)
@@ -231,51 +264,38 @@ verify_hold_durable() {  # <hold-id>
   if [ "$state" = queued ] && [ "$held" = yes ] && [ "$kind" = captain ] && [ "$hold_kind" = captain ]; then
     return 0
   fi
+  resolved_record=$(close_path_label resolve record)
+  attested_record=$(close_path_label attest record)
   if [ "$state" = "done" ] && [ "$kind" = captain ]; then
     case "$body" in
-      *"Resolution recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
-      *"Attestation recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
+      *"$resolved_record recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
+      *"$attested_record recorded by fm-decision-hold."*"Routed work:"*) return 0 ;;
     esac
   fi
   fail "captain decision $id is neither actively held nor durably resolved"
 }
 
-verify_resolution_identity() {
-  local id=$1 hold_body=$2 decision_digest=$3 routed_csv=$4 resolution_prefix resolution_fields recorded_digest recorded_routes
-  resolution_prefix='"Resolution recorded by fm-decision-hold.\nDecision digest: '
+verify_close_identity() {  # <hold-id> <hold-body> <resolve|attest> <digest> <routed-csv>
+  local id=$1 hold_body=$2 path=$3 digest=$4 routed_csv=$5
+  local record digest_label text_label record_noun record_prefix record_fields recorded_digest recorded_routes
+  record=$(close_path_label "$path" record)
+  digest_label=$(close_path_label "$path" digest)
+  text_label=$(close_path_label "$path" text)
+  record_noun=$(close_path_label "$path" noun)
+  record_prefix="\"$record recorded by fm-decision-hold.\\n$digest_label: "
   case "$hold_body" in
-    "$resolution_prefix"*) resolution_fields=${hold_body#"$resolution_prefix"} ;;
+    "$record_prefix"*) record_fields=${hold_body#"$record_prefix"} ;;
     *) fail "captain hold $id has no retry identity record" ;;
   esac
-  case "$resolution_fields" in
-    *'\nRouted identities: '*'\n\nCaptain decision:'*) : ;;
+  case "$record_fields" in
+    *'\nRouted identities: '*"\\n\\n$text_label:"*) : ;;
     *) fail "captain hold $id has an invalid retry identity record" ;;
   esac
-  recorded_digest=${resolution_fields%%\\n*}
-  resolution_fields=${resolution_fields#*\\nRouted identities: }
-  recorded_routes=${resolution_fields%%\\n*}
-  [ "$recorded_digest" = "$decision_digest" ] \
-    || fail "captain hold $id records a different captain decision"
-  [ "$recorded_routes" = "$routed_csv" ] \
-    || fail "captain hold $id records different routed work"
-}
-
-verify_attestation_identity() {
-  local id=$1 hold_body=$2 attestation_digest=$3 routed_csv=$4 resolution_prefix resolution_fields recorded_digest recorded_routes
-  resolution_prefix='"Attestation recorded by fm-decision-hold.\nAttestation digest: '
-  case "$hold_body" in
-    "$resolution_prefix"*) resolution_fields=${hold_body#"$resolution_prefix"} ;;
-    *) fail "captain hold $id has no retry identity record" ;;
-  esac
-  case "$resolution_fields" in
-    *'\nRouted identities: '*'\n\nCaptain attestation:'*) : ;;
-    *) fail "captain hold $id has an invalid retry identity record" ;;
-  esac
-  recorded_digest=${resolution_fields%%\\n*}
-  resolution_fields=${resolution_fields#*\\nRouted identities: }
-  recorded_routes=${resolution_fields%%\\n*}
-  [ "$recorded_digest" = "$attestation_digest" ] \
-    || fail "captain hold $id records a different captain attestation"
+  recorded_digest=${record_fields%%\\n*}
+  record_fields=${record_fields#*\\nRouted identities: }
+  recorded_routes=${record_fields%%\\n*}
+  [ "$recorded_digest" = "$digest" ] \
+    || fail "captain hold $id records a different $record_noun"
   [ "$recorded_routes" = "$routed_csv" ] \
     || fail "captain hold $id records different routed work"
 }
@@ -286,7 +306,7 @@ command_id() {
 }
 
 command_hold() {
-  local origin=${1:-} key=${2:-} title='' reason='' repo='' id show state kind existing_title body
+  local origin=${1:-} key=${2:-} title='' reason='' repo='' close_with=resolve id show state kind existing_title existing_body existing_path body
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -294,6 +314,7 @@ command_hold() {
       --title) shift; title=${1:-} ;;
       --reason) shift; reason=${1:-} ;;
       --repo) shift; repo=${1:-} ;;
+      --close-with) shift; close_with=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -303,6 +324,10 @@ command_hold() {
   validate_one_line title "$title"
   validate_one_line reason "$reason"
   case "$reason" in *'('*|*')'*) fail "reason must not contain parentheses (tasks-axi hold contract)" ;; esac
+  case "$close_with" in
+    resolve|attest) : ;;
+    *) fail "--close-with must be resolve or attest: $close_with" ;;
+  esac
   require_tasks_axi
   origin_exists_here "$origin" || fail "origin $origin is not owned by the active home $FM_HOME"
   id=$(hold_id "$origin" "$key")
@@ -310,9 +335,13 @@ command_hold() {
     state=$(show_field "$show" state)
     kind=$(show_field "$show" kind)
     existing_title=$(show_field "$show" title)
+    existing_body=$(show_field "$show" body)
     [ "$state" != "done" ] || fail "captain decision $id is already durably resolved; use a new decision key for a new decision"
     [ "$kind" = captain ] || fail "existing backlog identity $id is not kind captain"
     [ "$existing_title" = "$title" ] || fail "existing captain hold $id has a different title"
+    existing_path=$(hold_close_path "$existing_body")
+    [ "$existing_path" = "$close_with" ] \
+      || fail "existing captain hold $id was raised as a $(close_path_label "$existing_path" hold) hold closing with $existing_path, not $close_with"
   else
     if [ -z "$repo" ] && [ -f "$STATE/$origin.meta" ]; then
       repo=$(meta_value "$STATE/$origin.meta" project)
@@ -321,7 +350,8 @@ command_hold() {
     fi
     [ -n "$repo" ] || repo=firstmate
     validate_one_line repo "$repo"
-    body=$(printf 'Origin: %s\nDecision key: %s\nState: awaiting captain decision.' "$origin" "$key")
+    body=$(printf 'Origin: %s\nDecision key: %s\nClose path: %s\nState: awaiting %s.' \
+      "$origin" "$key" "$close_with" "$(close_path_label "$close_with" hold)")
     tasks_axi add "$id" "$title" --kind captain --repo "$repo" --body "$body" >/dev/null \
       || fail "could not create captain decision item $id"
   fi
@@ -424,8 +454,93 @@ EOF
   printf 'verified: %s unresolved-decision inventory\n' "$origin"
 }
 
+# The one close implementation behind both `resolve` and `attest`. The recorded
+# close path of the hold must match the command being used, so a captain decision
+# can only ever be closed by a durable decision routed through `resolve`, and an
+# action hold can only be closed by `attest`.
+close_captain_hold() {  # <resolve|attest> <origin-id> <key> <text> <routed-space-list>
+  local path=$1 origin=$2 key=$3 text=$4 routed=$5
+  local record digest_label text_label record_noun past_verb
+  local id routed_csv='' digest body dep show blocked state hold_show hold_body recorded_path record_written=0
+  record=$(close_path_label "$path" record)
+  digest_label=$(close_path_label "$path" digest)
+  text_label=$(close_path_label "$path" text)
+  record_noun=$(close_path_label "$path" noun)
+  past_verb=$(close_path_label "$path" past)
+  if [ -n "$routed" ]; then
+    routed=$(printf '%s\n' "$routed" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u | paste -sd' ' -)
+    routed_csv=$(printf '%s\n' "$routed" | tr ' ' ',')
+  fi
+  digest=$(sha256_text "$text")
+  require_tasks_axi
+  id=$(hold_id "$origin" "$key")
+  if verify_hold_closed "$id" "$path"; then
+    hold_show=$(task_show "$id")
+    hold_body=$(show_field "$hold_show" body)
+    verify_close_identity "$id" "$hold_body" "$path" "$digest" "$routed_csv"
+    printf '%s: %s\n' "$past_verb" "$id"
+    return 0
+  fi
+  verify_hold_active "$id"
+  hold_show=$(task_show "$id")
+  hold_body=$(show_field "$hold_show" body)
+  recorded_path=$(hold_close_path "$hold_body")
+  [ "$recorded_path" = "$path" ] \
+    || fail "captain hold $id is a $(close_path_label "$recorded_path" hold) hold; close it with $recorded_path, not $path"
+  case "$hold_body" in
+    *"$record recorded by fm-decision-hold."*)
+      verify_close_identity "$id" "$hold_body" "$path" "$digest" "$routed_csv"
+      record_written=1
+      ;;
+  esac
+
+  for dep in $routed; do
+    show=$(task_show "$dep") || fail "routed task $dep does not exist in the active home"
+    state=$(show_field "$show" state)
+    [ "$state" != "done" ] || [ "$record_written" = 1 ] \
+      || fail "routed task $dep is already done"
+    # tasks-axi quotes multi-entry blocked_by as "a,b,c"; strip so edge ids match.
+    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
+    blocked=${blocked#\"}
+    blocked=${blocked%\"}
+    case ",$blocked," in
+      *",$id,"*) : ;;
+      *)
+        case "$hold_body" in
+          *"$record recorded by fm-decision-hold."*"- $dep"*) : ;;
+          *) fail "routed task $dep is not durably blocked by $id" ;;
+        esac
+        ;;
+    esac
+  done
+
+  body=$(printf '%s recorded by fm-decision-hold.\n%s: %s\nRouted identities: %s\n\n%s:\n%s\n\nRouted work:\n' \
+    "$record" "$digest_label" "$digest" "$routed_csv" "$text_label" "$text")
+  for dep in $routed; do
+    body="${body}- ${dep}"$'\n'
+  done
+  tasks_axi update "$id" --body "$body" >/dev/null \
+    || fail "could not record the $record_noun on $id"
+  for dep in $routed; do
+    show=$(task_show "$dep") || fail "routed task $dep disappeared before routing"
+    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
+    blocked=${blocked#\"}
+    blocked=${blocked%\"}
+    case ",$blocked," in
+      *",$id,"*)
+        tasks_axi unblock "$dep" --by "$id" >/dev/null \
+          || fail "could not route the recorded $record_noun to $dep"
+        ;;
+    esac
+  done
+  tasks_axi "done" "$id" >/dev/null || fail "could not close $past_verb captain hold $id"
+  verify_hold_closed "$id" "$path" \
+    || fail "captain hold $id did not retain its durable $record_noun record"
+  printf '%s: %s%s\n' "$past_verb" "$id" "${routed:+ -> $routed}"
+}
+
 command_resolve() {
-  local origin=${1:-} key=${2:-} decision_file='' id='' decision='' decision_digest='' body='' routed='' routed_csv='' dep show blocked state hold_show hold_body resolution_recorded=0
+  local origin=${1:-} key=${2:-} decision_file='' decision='' routed=''
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -445,73 +560,11 @@ command_resolve() {
   [ "$(printf '%s' "$decision" | LC_ALL=C wc -c | tr -d ' ')" -le 8192 ] \
     || fail "decision file exceeds 8192 bytes"
   [ -n "$routed" ] || fail "at least one --routed-to task is required"
-  routed=$(printf '%s\n' "$routed" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u | paste -sd' ' -)
-  routed_csv=$(printf '%s\n' "$routed" | tr ' ' ',')
-  decision_digest=$(sha256_text "$decision")
-  require_tasks_axi
-  id=$(hold_id "$origin" "$key")
-  if verify_hold_resolved "$id"; then
-    hold_show=$(task_show "$id")
-    hold_body=$(show_field "$hold_show" body)
-    verify_resolution_identity "$id" "$hold_body" "$decision_digest" "$routed_csv"
-    printf 'resolved: %s\n' "$id"
-    return 0
-  fi
-  verify_hold_active "$id"
-  hold_show=$(task_show "$id")
-  hold_body=$(show_field "$hold_show" body)
-  case "$hold_body" in
-    *"Resolution recorded by fm-decision-hold."*)
-      verify_resolution_identity "$id" "$hold_body" "$decision_digest" "$routed_csv"
-      resolution_recorded=1
-      ;;
-  esac
-
-  for dep in $routed; do
-    show=$(task_show "$dep") || fail "routed task $dep does not exist in the active home"
-    state=$(show_field "$show" state)
-    [ "$state" != "done" ] || [ "$resolution_recorded" = 1 ] \
-      || fail "routed task $dep is already done"
-    # tasks-axi quotes multi-entry blocked_by as "a,b,c"; strip so edge ids match.
-    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
-    blocked=${blocked#\"}
-    blocked=${blocked%\"}
-    case ",$blocked," in
-      *",$id,"*) : ;;
-      *)
-        case "$hold_body" in
-          *"Resolution recorded by fm-decision-hold."*"- $dep"*) : ;;
-          *) fail "routed task $dep is not durably blocked by $id" ;;
-        esac
-        ;;
-    esac
-  done
-
-  body=$(printf 'Resolution recorded by fm-decision-hold.\nDecision digest: %s\nRouted identities: %s\n\nCaptain decision:\n%s\n\nRouted work:\n' "$decision_digest" "$routed_csv" "$decision")
-  for dep in $routed; do
-    body="${body}- ${dep}"$'\n'
-  done
-  tasks_axi update "$id" --body "$body" >/dev/null \
-    || fail "could not record the captain decision on $id"
-  for dep in $routed; do
-    show=$(task_show "$dep") || fail "routed task $dep disappeared before routing"
-    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
-    blocked=${blocked#\"}
-    blocked=${blocked%\"}
-    case ",$blocked," in
-      *",$id,"*)
-        tasks_axi unblock "$dep" --by "$id" >/dev/null \
-          || fail "could not route the recorded decision to $dep"
-        ;;
-    esac
-  done
-  tasks_axi "done" "$id" >/dev/null || fail "could not close resolved captain hold $id"
-  verify_hold_resolved "$id" || fail "captain hold $id did not retain its durable resolution record"
-  printf 'resolved: %s -> %s\n' "$id" "$routed"
+  close_captain_hold resolve "$origin" "$key" "$decision" "$routed"
 }
 
 command_attest() {
-  local origin=${1:-} key=${2:-} attestation='' id='' body='' routed='' routed_csv='' dep show blocked state hold_show hold_body attestation_digest='' attestation_recorded=0
+  local origin=${1:-} key=${2:-} attestation='' routed=''
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -525,72 +578,7 @@ command_attest() {
   validate_slug origin-id "$origin"
   validate_slug decision-key "$key"
   validate_one_line attestation "$attestation"
-  case "$attestation" in *'('*|*')'*) fail "attestation must not contain parentheses (tasks-axi hold contract)" ;; esac
-  if [ -n "$routed" ]; then
-    routed=$(printf '%s\n' "$routed" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u | paste -sd' ' -)
-    routed_csv=$(printf '%s\n' "$routed" | tr ' ' ',')
-  fi
-  attestation_digest=$(sha256_text "$attestation")
-  require_tasks_axi
-  id=$(hold_id "$origin" "$key")
-  if verify_hold_attested "$id"; then
-    hold_show=$(task_show "$id")
-    hold_body=$(show_field "$hold_show" body)
-    verify_attestation_identity "$id" "$hold_body" "$attestation_digest" "$routed_csv"
-    printf 'attested: %s\n' "$id"
-    return 0
-  fi
-  verify_hold_active "$id"
-  hold_show=$(task_show "$id")
-  hold_body=$(show_field "$hold_show" body)
-  case "$hold_body" in
-    *"Attestation recorded by fm-decision-hold."*)
-      verify_attestation_identity "$id" "$hold_body" "$attestation_digest" "$routed_csv"
-      attestation_recorded=1
-      ;;
-  esac
-
-  for dep in $routed; do
-    show=$(task_show "$dep") || fail "routed task $dep does not exist in the active home"
-    state=$(show_field "$show" state)
-    [ "$state" != "done" ] || [ "$attestation_recorded" = 1 ] \
-      || fail "routed task $dep is already done"
-    # tasks-axi quotes multi-entry blocked_by as "a,b,c"; strip so edge ids match.
-    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
-    blocked=${blocked#\"}
-    blocked=${blocked%\"}
-    case ",$blocked," in
-      *",$id,"*) : ;;
-      *)
-        case "$hold_body" in
-          *"Attestation recorded by fm-decision-hold."*"- $dep"*) : ;;
-          *) fail "routed task $dep is not durably blocked by $id" ;;
-        esac
-        ;;
-    esac
-  done
-
-  body=$(printf 'Attestation recorded by fm-decision-hold.\nAttestation digest: %s\nRouted identities: %s\n\nCaptain attestation:\n%s\n\nRouted work:\n' "$attestation_digest" "$routed_csv" "$attestation")
-  for dep in $routed; do
-    body="${body}- ${dep}"$'\n'
-  done
-  tasks_axi update "$id" --body "$body" >/dev/null \
-    || fail "could not record the captain attestation on $id"
-  for dep in $routed; do
-    show=$(task_show "$dep") || fail "routed task $dep disappeared before routing"
-    blocked=$(show_field "$show" blocked_by | tr -d '[:space:]')
-    blocked=${blocked#\"}
-    blocked=${blocked%\"}
-    case ",$blocked," in
-      *",$id,"*)
-        tasks_axi unblock "$dep" --by "$id" >/dev/null \
-          || fail "could not route the recorded attestation to $dep"
-        ;;
-    esac
-  done
-  tasks_axi "done" "$id" >/dev/null || fail "could not close attested captain hold $id"
-  verify_hold_attested "$id" || fail "captain hold $id did not retain its durable attestation record"
-  printf 'attested: %s%s\n' "$id" "${routed:+ -> $routed}"
+  close_captain_hold attest "$origin" "$key" "$attestation" "$routed"
 }
 
 case "${1:-}" in

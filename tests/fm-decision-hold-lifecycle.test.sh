@@ -579,7 +579,8 @@ EOF
 EOF
 
   hold=$(run_decisions "$home" hold "$id" railway-env \
-    --title "Set RAILWAY_TOKEN in Railway" --reason "captain must set the token in the console" --repo sample) \
+    --title "Set RAILWAY_TOKEN in Railway" --reason "captain must set the token in the console" --repo sample \
+    --close-with attest) \
     || fail "could not register captain-action hold"
   [ "$hold" = "$id-decision-railway-env" ] || fail "captain-action hold identity was not deterministic: $hold"
   run_decisions "$home" complete "$id" railway-env >/dev/null \
@@ -617,8 +618,11 @@ test_attest_closes_captain_action_with_no_routed_work() {
     > "$home/data/$id/report.md"
 
   hold=$(run_decisions "$home" hold "$id" vapid \
-    --title "Generate sample VAPID keys" --reason "captain must generate and store the VAPID keys" --repo sample) \
+    --title "Generate sample VAPID keys" --reason "captain must generate and store the VAPID keys" --repo sample \
+    --close-with attest) \
     || fail "could not register captain-action hold"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "Close path: attest" "the action hold did not record its close path at hold time"
 
   # A decision-shaped resolve must be refused: "I clicked the button" is not a
   # decision, and resolve requires --decision-file and at least one --routed-to.
@@ -627,16 +631,37 @@ test_attest_closes_captain_action_with_no_routed_work() {
     fail "resolve accepted a captain-action hold with no decision file"
   fi
 
+  # An action hold is closed by attest and only by attest, even when a caller
+  # supplies a well-formed decision file and routed work.
+  printf 'The captain chose to use web-push.\n' > "$home/vapid-decision.txt"
+  tasks_in "$home" add sample-vapid-follow-up "Wire sample push sending" --kind ship --repo sample >/dev/null \
+    || fail "could not create dependent work fixture"
+  tasks_in "$home" block sample-vapid-follow-up --by "$hold" >/dev/null \
+    || fail "could not route dependent work behind the captain-action hold"
+  if run_decisions "$home" resolve "$id" vapid --decision-file "$home/vapid-decision.txt" \
+    --routed-to sample-vapid-follow-up > "$home/resolve-action.out" 2> "$home/resolve-action.err"; then
+    fail "resolve closed a hold that was raised as a captain hands-on action"
+  fi
+  assert_contains "$(cat "$home/resolve-action.err")" "close it with attest" \
+    "resolve did not name the recorded close path when refusing an action hold"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "state: queued" "a refused resolve closed the action hold"
+
   # attest with no routed-to succeeds - a captain action frequently has nothing
-  # else in the backlog waiting on it.
-  run_decisions "$home" attest "$id" vapid --attestation "generated the keys and added them as repo secrets" >/dev/null \
+  # else in the backlog waiting on it. Parentheses are ordinary in a console-click
+  # attestation and must be accepted: the attestation is written into the hold
+  # BODY, the same field resolve fills with arbitrary decision text.
+  run_decisions "$home" attest "$id" vapid \
+    --attestation "generated the keys (web-push CLI) and added them as repo secrets" >/dev/null \
     || fail "attest without routed-to failed"
   show=$(tasks_in "$home" show "$hold" --full)
   assert_contains "$show" "state: done" "attested captain-action hold did not close"
   assert_contains "$show" "Attestation recorded by fm-decision-hold" "attested hold lost its attestation record"
+  assert_contains "$show" "web-push CLI" "attest dropped the parenthesized attestation text"
 
   # Idempotent retry with the exact same attestation succeeds.
-  run_decisions "$home" attest "$id" vapid --attestation "generated the keys and added them as repo secrets" >/dev/null \
+  run_decisions "$home" attest "$id" vapid \
+    --attestation "generated the keys (web-push CLI) and added them as repo secrets" >/dev/null \
     || fail "identical attest retry was not idempotent"
 
   # A changed attestation on an already-closed hold is rejected.
@@ -645,6 +670,50 @@ test_attest_closes_captain_action_with_no_routed_work() {
     fail "attest retry accepted a different attestation text"
   fi
   pass "attest closes a captain-action hold with no routed work, and retries are idempotent but drift-rejecting"
+}
+
+# The non-negotiable decision-hold invariant: a captain DECISION stays the
+# authoritative Captain's Call item until a durable decision is recorded and
+# routed through resolve. attest is a lower-bar close path (a one-line
+# attestation, no decision file, no mandatory routing), so it must never reach a
+# decision hold - including a legacy hold raised before close paths were stamped,
+# which is read as a decision precisely so the default is fail-safe.
+test_attest_cannot_close_a_captain_decision_hold() {
+  local home id hold show
+  home=$(make_home attest-refuses-decision)
+  id=sample-api-shape
+  mkdir -p "$home/data/$id"
+  tasks_in "$home" add "$id" "Investigate sample API shape" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create origin backlog fixture"
+  write_origin_meta "$home" "$id"
+  printf 'needs-decision [key=api-shape]: REST or GraphQL for the sample API\n' > "$home/state/$id.status"
+  printf '# Sample API shape\n\nThe captain must choose REST or GraphQL.\n' > "$home/data/$id/report.md"
+
+  hold=$(run_decisions "$home" hold "$id" api-shape \
+    --title "Choose the sample API shape" --reason "captain must choose REST or GraphQL" --repo sample) \
+    || fail "could not register captain-decision hold"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "Close path: resolve" "a default hold did not record the decision close path"
+
+  if run_decisions "$home" attest "$id" api-shape --attestation "captain chose REST" \
+    > "$home/attest-decision.out" 2> "$home/attest-decision.err"; then
+    fail "attest closed a genuine captain decision hold"
+  fi
+  assert_contains "$(cat "$home/attest-decision.err")" "close it with resolve" \
+    "attest did not name the recorded close path when refusing a decision hold"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "state: queued" "a refused attest closed the decision hold"
+  assert_contains "$show" "held: yes" "a refused attest released the decision hold"
+
+  # Re-holding the same identity with the other close path is refused loudly, so
+  # the recorded discriminator cannot be flipped after the fact.
+  if run_decisions "$home" hold "$id" api-shape \
+    --title "Choose the sample API shape" --reason "captain must choose REST or GraphQL" --repo sample \
+    --close-with attest > "$home/rehold.out" 2> "$home/rehold.err"; then
+    fail "hold silently converted a decision hold into an action hold"
+  fi
+
+  pass "attest cannot close a captain decision hold, and a recorded close path cannot be flipped"
 }
 
 test_attest_partial_failure_leaves_hold_open_and_retry_recovers() {
@@ -661,7 +730,8 @@ test_attest_partial_failure_leaves_hold_open_and_retry_recovers() {
     > "$home/data/$id/report.md"
 
   hold=$(run_decisions "$home" hold "$id" sentry-dsn \
-    --title "Create the sample Sentry project" --reason "captain must create the project and store its DSN" --repo sample) \
+    --title "Create the sample Sentry project" --reason "captain must create the project and store its DSN" --repo sample \
+    --close-with attest) \
     || fail "could not register captain-action hold"
 
   tasks_in "$home" add sample-sentry-webhook "Wire the sample Sentry webhook" --kind ship --repo sample >/dev/null \
@@ -713,4 +783,5 @@ test_secondmate_hold_stays_in_authoritative_home
 test_resolve_matches_quoted_blocked_by_edges
 test_captain_action_hold_survives_origin_teardown
 test_attest_closes_captain_action_with_no_routed_work
+test_attest_cannot_close_a_captain_decision_hold
 test_attest_partial_failure_leaves_hold_open_and_retry_recovers

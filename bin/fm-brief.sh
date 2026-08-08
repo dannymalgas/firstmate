@@ -177,6 +177,12 @@ shell_quote() {
 }
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
+# The durable half of the needs-captain-action contract (scaffold rule 7). The
+# status file is deleted at teardown, so the status line alone cannot carry a
+# captain action past the end of the job; the tasks-axi captain hold this command
+# creates is what survives. FM_HOME is pinned so a secondmate-home crew registers
+# its hold in the home that owns the work rather than the main backlog.
+HOLD_HELPER="FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-decision-hold.sh")"
 
 if [ "$KIND" = secondmate ]; then
 SECONDMATE_PROJECTS=""
@@ -337,6 +343,10 @@ The report is the only thing that survives, so anything worth keeping must be in
    \`needs-decision:\` (a choice) and \`blocked:\` (a wedge): keep working if the rest of the task does not depend on the captain's
    action, or stop if it genuinely does. It opens and closes the same way a decision does (rule 6) - it stays open until a
    \`resolved [key=<slug>]:\` line lands.
+   In the same pass, register it as a durable captain-gated queue item with the SAME slug:
+   \`$HOLD_HELPER hold $ID <slug> --title "{what the captain must do}" --reason "{why only the captain can do it, no parentheses}" --close-with attest\`
+   This is mandatory, not optional: this status file is deleted when the task is torn down, so a captain action recorded only in a
+   status line or a document is lost. Firstmate closes that queue item with the same script's \`attest\` command once the captain has acted.
    Put the full ordered steps in this report under a \`## Captain action\` heading so the pointer the status line carries is always
    resolvable from data a reader already has. A project-side runbook may hold the steps too (captain preference: standalone
    artifacts for manual setup work), but the pointer here is mandatory regardless of where the steps live.
@@ -464,6 +474,10 @@ $RULE1
    \`needs-decision:\` (a choice) and \`blocked:\` (a wedge): keep working if the rest of the task does not depend on the captain's
    action, or stop if it genuinely does. It opens and closes the same way a decision does (rule 6) - it stays open until a
    \`resolved [key=<slug>]:\` line lands.
+   In the same pass, register it as a durable captain-gated queue item with the SAME slug:
+   \`$HOLD_HELPER hold $ID <slug> --title "{what the captain must do}" --reason "{why only the captain can do it, no parentheses}" --close-with attest\`
+   This is mandatory, not optional: this status file is deleted when the task is torn down and $ACTION_DOC scrolls away, so a captain
+   action recorded only there is lost. Firstmate closes that queue item with the same script's \`attest\` command once the captain has acted.
    Put the full ordered steps in $ACTION_DOC under a \`## Captain action\` heading so the pointer the status line carries is always
    resolvable from data a reader already has. A project-side runbook may hold the steps too (captain preference: standalone
    artifacts for manual setup work), but the pointer here is mandatory regardless of where the steps live.

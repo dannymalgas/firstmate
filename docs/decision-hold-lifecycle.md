@@ -5,6 +5,7 @@ This document records the deterministic mechanism, structured surfaces, and priv
 
 The same `hold` identity and lifecycle also carry a captain hands-on action - a worker declaring `needs-captain-action:` (owned by `bin/fm-classify-lib.sh`, see its header comment for the status-verb contract and `bin/fm-brief.sh`'s scaffold rule 7 for the standing per-task instruction) - through to a durable, teardown-surviving queue item, exactly like a captain decision.
 It diverges from a decision only at close: `resolve` records a written decision, `attest` records a done-attestation instead.
+`bin/fm-brief.sh`'s scaffold rule 7 is the trigger for both ship and scout workers: it hands the worker the exact `hold ... --close-with attest` command alongside the status line, because the status file and a PR body both disappear and only the backlog item survives.
 
 ## Mechanism
 
@@ -15,6 +16,11 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 The `hold` subcommand maps an originating work id and stable decision/action key to `<origin-id>-decision-<decision-key>` - one identity scheme shared by both, since both are `kind captain` / `hold_kind captain` tasks-axi holds and `hold` is the same command for either.
 It creates a kind `captain` backlog item when absent and invokes `tasks-axi hold <id> --reason <reason> --kind captain` on every retry.
 It rejects an identity collision, a changed title, and attempts to reopen an already resolved identity.
+
+Which close path a hold takes is recorded at `hold` time by `--close-with <resolve|attest>`, stamped into the hold body as `Close path: <path>`, and never inferred afterwards.
+`--close-with` defaults to `resolve`, and a hold carrying no stamp is read as a decision, so the lower-bar attestation path can never close a captain decision - including one raised before the stamp existed.
+`resolve` refuses an action hold and `attest` refuses a decision hold, both loudly, and re-running `hold` on an existing identity with the other close path is refused rather than silently converting it.
+The decision invariant is therefore unchanged: a captain decision still closes only through `resolve`, with `--decision-file` and at least one `--routed-to`.
 
 The `complete` subcommand unions the reviewed keys into `decision_keys=` and appends `decisions_reviewed=1` while originating task metadata is live.
 A post-teardown visual review can complete against the surviving report and durable holds without recreating volatile task metadata.
@@ -35,6 +41,8 @@ The `attest` subcommand is `resolve`'s sibling for a captain hands-on action: a 
 It records the attestation digest and routed task identities as the same shape of retry identity in the hold body, and marks the hold Done only after that write succeeds.
 An exact retry can finish a partial routing operation, while a changed attestation or routed-task set is rejected.
 A failed intermediate step leaves the hold open, same as `resolve`.
+"Same as `resolve`" is structural rather than a copied convention: both commands are the one `close_captain_hold` implementation parameterized by close path, so identity construction, drift rejection, dependency-edge clearing, close ordering, and fail-safe-open behavior cannot drift between them.
+Only the required inputs and the body labels differ, and the attestation carries no parenthesis restriction because it is written into the hold body - the same field `resolve` fills with arbitrary decision text - rather than into the `(hold: ...)` reason.
 `verify_hold_durable` (used by `complete`/`verify`) accepts either a resolved decision body or an attested action body as durable closure, so the shared investigation/visual-review completion gate and scout teardown's `verify` call work unchanged for either.
 
 ## Structured read surfaces
@@ -144,6 +152,36 @@ $ bash tests/fm-watch-triage.test.sh
 
 $ bin/fm-lint.sh
 fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+
+$ git diff --check
+(no output)
+```
+
+#### Review-round follow-up (2026-08-08)
+
+The close paths were consolidated into one `close_captain_hold` implementation with a recorded `Close path:` discriminator, `bin/fm-brief.sh`'s rule 7 gained the durable-hold trigger, and `needs-captain-action` was propagated to `bin/fm-crew-state.sh`'s verb map and staleness reconciliation and to `bin/fm-fleet-snapshot.sh`'s home-summary state classifier and parent-evidence reconciliation.
+Rerun of the tests covering those files:
+
+```text
+$ bash tests/fm-decision-hold-lifecycle.test.sh
+(all pre-existing rows unchanged, plus)
+ok - attest cannot close a captain decision hold, and a recorded close path cannot be flipped
+
+$ bash tests/fm-crew-state.test.sh
+(all pre-existing rows unchanged, plus)
+ok - no run + idle pane on needs-captain-action reports parked, not unknown
+all fm-crew-state tests passed
+
+$ bash tests/fm-fleet-snapshot-view.test.sh
+(all pre-existing rows unchanged, plus)
+ok - a live needs-captain-action sets the secondmate home summary to captain_decision
+
+$ bash tests/fm-brief.test.sh
+$ bash tests/fm-classify-lib-captain-action.test.sh
+(all rows pass)
+
+$ shellcheck -x bin/fm-decision-hold.sh bin/fm-brief.sh bin/fm-crew-state.sh bin/fm-fleet-snapshot.sh
+(no output)
 
 $ git diff --check
 (no output)
