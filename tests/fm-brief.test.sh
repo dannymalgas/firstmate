@@ -356,14 +356,17 @@ test_no_mistakes_dod_wording() {
 
 # Standing rule beside rule 6 (needs-decision): a worker declaring work only the
 # captain can do by hand must point at a fixed, discoverable place for the full
-# steps, distinct per delivery mode since not every mode produces a PR.
+# steps, distinct per delivery mode since not every mode produces a PR the worker
+# itself writes. Only direct-PR does: a no-mistakes worker appends done: and stops
+# before the pipeline runs, and the PR body is generated from --intent, so its
+# pointer must name the commit it does own - exactly like local-only.
 test_captain_action_rule_in_ship_and_scout_scaffolds() {
   local home id brief id_mode_doc rest mode doc
 
   home="$TMP_ROOT/captain-action-home"
   mkdir -p "$home/data"
 
-  for id_mode_doc in "brief-action-nm:no-mistakes:this PR's body" \
+  for id_mode_doc in "brief-action-nm:no-mistakes:your final commit message body" \
     "brief-action-dp:direct-PR:this PR's body" \
     "brief-action-lo:local-only:your final commit message body"; do
     id=${id_mode_doc%%:*}

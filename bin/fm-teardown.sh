@@ -29,6 +29,10 @@
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
 # unresolved-decision completion gate verifies its captain-held inventory.
+# Ship and scout tasks alike also refuse while the status log still carries a
+# needs-captain-action the worker signalled and firstmate has not yet turned into
+# a durable captain-gated backlog item (bin/fm-decision-hold.sh unheld-actions):
+# the cleanup below deletes that status log, which is the only other copy.
 # Before destructive cleanup, teardown validates task check artifacts and any
 # matching quarantine entries as ordinary single-link files on the state
 # device. It refuses and preserves task state when that proof fails; otherwise
@@ -2151,6 +2155,33 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-decision-hold.sh" verify "$ID" >/dev/null; then
     echo "REFUSED: scout task $ID has not passed the unresolved-decision completion gate." >&2
     echo "Inventory its report and any visual review through bin/fm-decision-hold.sh before teardown." >&2
+    exit 1
+  fi
+fi
+
+# A needs-captain-action status line is a HANDOFF, not a self-closing event: the
+# worker signals it and (per bin/fm-brief.sh rule 7) keeps working, so its own log
+# legitimately ends `done:` while the captain has still not acted. The durable
+# record is the captain-gated backlog item firstmate registers on its side of the
+# worktree boundary - and the cleanup below deletes state/<id>.status, the only
+# other copy. So refuse while a signalled action still has no hold, in the same
+# spirit as the unlanded-work refusals: not a routine blocker, since firstmate
+# registers the hold when it reads the wake, but a guard for the ordering where it
+# has not yet. Applies to ordinary ship and scout teardown alike - the scout-only
+# `verify` gate above is the narrower investigation-inventory check, not this one.
+# bin/fm-decision-hold.sh owns both the status fold and hold durability; this only
+# refuses on what it reports.
+if [ "$KIND" != secondmate ] && [ "$FORCE" != "--force" ]; then
+  if ! UNHELD_CAPTAIN_ACTIONS=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+      FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-decision-hold.sh" unheld-actions "$ID"); then
+    echo "REFUSED: cannot determine whether task $ID still owes a captain-action handoff; preserving task state." >&2
+    exit 1
+  fi
+  if [ -n "$UNHELD_CAPTAIN_ACTIONS" ]; then
+    echo "REFUSED: task $ID signalled a captain action that has no durable captain hold yet." >&2
+    printf 'Unheld key(s): %s\n' "$(printf '%s' "$UNHELD_CAPTAIN_ACTIONS" | tr '\n' ' ')" >&2
+    echo "Register each with bin/fm-decision-hold.sh hold $ID <key> --close-with attest --title <title> --reason <reason>," >&2
+    echo "hand the live status copy over with bin/fm-decision-hold.sh complete $ID <key>, or use --force after explicit discard approval." >&2
     exit 1
   fi
 fi

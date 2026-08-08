@@ -391,7 +391,11 @@ EOF
     SETUP2="
 2. Run \`no-mistakes doctor\`; if it reports the repo is not initialized here, run \`no-mistakes init\`."
     RULE1='1. Never push to the default branch. Never merge a PR.'
-    ACTION_DOC="this PR's body"
+    # Not the PR body: this worker appends done: and stops BEFORE /no-mistakes
+    # runs, and the pipeline generates the PR body from --intent, so at the moment
+    # rule 7 must be obeyed there is no PR to point at. The commit the worker is
+    # about to make is the durable artifact it does own, same as local-only.
+    ACTION_DOC="your final commit message body"
     IFS= read -r -d '' DOD <<EOF || true
 # Definition of done
 Delivery contract: mode=no-mistakes

@@ -36,6 +36,7 @@
 #     [--close-with <resolve|attest>]
 #   fm-decision-hold.sh complete <origin-id> (--none | <decision-key>...)
 #   fm-decision-hold.sh verify <origin-id>
+#   fm-decision-hold.sh unheld-actions <origin-id>
 #   fm-decision-hold.sh resolve <origin-id> <decision-key> \
 #     --decision-file <path> --routed-to <task-id> [--routed-to <task-id>...]
 #   fm-decision-hold.sh attest <origin-id> <decision-key> \
@@ -48,6 +49,24 @@
 # review can complete against the surviving report and holds without recreating
 # task state. `verify` is read-only and is called by scout teardown so teardown
 # cannot erase a source before this gate has succeeded.
+#
+# A worker's own terminal done:/failed: line retires a still-open needs-decision
+# or blocked entry, because that worker was told to STOP on it, so its later
+# terminal line proves the gate went stale. It never retires a
+# needs-captain-action: bin/fm-brief.sh rule 7 instructs that worker to keep
+# working and finish while the captain has not yet acted, so a terminal line
+# proves nothing about whether the captain acted. A captain action is discharged
+# by HANDOFF instead - the durable hold firstmate registers, plus the
+# `captain-held [key=...]` transfer line `complete` appends once that hold is
+# durable - which is why `complete` and `verify` keep demanding one for a
+# finished task, and why the worker is never asked to close it itself.
+#
+# `unheld-actions` is the read-only teardown guard for that handoff: it prints
+# every still-open needs-captain-action key that has no durable captain hold yet.
+# bin/fm-teardown.sh refuses while it prints anything, because the step that
+# follows deletes state/<origin-id>.status - the only copy of the signal outside
+# the backlog. It consults tasks-axi only when at least one action is open, so a
+# teardown with no captain action costs one status-file read and nothing else.
 #
 # `resolve` requires every --routed-to task to exist and to be blocked by the hold.
 # It writes the captain decision and routed identities into the hold body, clears
@@ -71,6 +90,11 @@
 # clearing, close ordering, and fail-safe-open-on-partial-failure cannot drift
 # between them. Only the required inputs and the body labels differ.
 set -eu
+
+# Both close paths write their text into the same durable hold body in the shared
+# data/backlog.md, so this bound belongs to that shared write rather than to one
+# command's input handling.
+CLOSE_TEXT_MAX_BYTES=8192
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -173,8 +197,27 @@ meta_value() {  # <meta> <key>
   grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true
 }
 
+# The rows a terminal done:/failed: line does NOT retire. needs-decision and
+# blocked stop their worker, so that worker's own later terminal line is proof
+# the gate cleared and the status copy went stale. needs-captain-action does not:
+# bin/fm-brief.sh rule 7 tells the worker to keep working and finish while the
+# captain has still not acted, so finishing is the instructed ending and says
+# nothing about the captain. Only the firstmate-side handoff discharges it.
+keep_handoff_rows() {  # <open-set>
+  local line out=''
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      *$'\t'needs-captain-action$'\t'*) out="${out}${line}"$'\n' ;;
+    esac
+  done <<EOF
+$1
+EOF
+  printf '%s' "$out"
+}
+
 origin_open_decisions() {  # <origin-id>
-  local origin=$1 meta="$STATE/$1.meta" status_file="$STATE/$1.status" open kind last verb
+  local meta="$STATE/$1.meta" status_file="$STATE/$1.status" open kind last verb
   open=$(status_open_decisions "$status_file")
   [ -n "$open" ] || return 0
   [ -f "$meta" ] || { printf '%s' "$open"; return 0; }
@@ -184,7 +227,7 @@ origin_open_decisions() {  # <origin-id>
     last=$(last_status_line "$status_file")
     verb=$(status_line_verb "$last")
     case "$verb" in
-      done|failed) return 0 ;;
+      done|failed) open=$(keep_handoff_rows "$open") ;;
     esac
   fi
   printf '%s' "$open"
@@ -273,6 +316,13 @@ verify_hold_durable() {  # <hold-id>
     esac
   fi
   fail "captain decision $id is neither actively held nor durably resolved"
+}
+
+# verify_hold_durable as a predicate. The subshell is load-bearing: verify_hold_durable
+# reports through `fail`, which exits, so a caller that needs a yes/no answer rather
+# than a refusal must not run it in its own shell.
+hold_is_durable() {  # <hold-id>
+  ( verify_hold_durable "$1" ) >/dev/null 2>&1
 }
 
 verify_close_identity() {  # <hold-id> <hold-body> <resolve|attest> <digest> <routed-csv>
@@ -454,6 +504,35 @@ EOF
   printf 'verified: %s unresolved-decision inventory\n' "$origin"
 }
 
+# Read-only handoff guard for bin/fm-teardown.sh. Prints one still-open
+# needs-captain-action key per line for which no durable captain-gated hold
+# exists yet, and nothing at all once every signalled action has been handed off.
+# This is the ONE place that test lives, so teardown re-derives neither the status
+# fold nor hold durability. Unlike `verify` it needs no origin metadata and makes
+# no completion-inventory demand: it answers exactly "is this signal still only in
+# the file teardown is about to delete", for a ship task as much as a scout.
+command_unheld_actions() {
+  local origin=${1:-} open key verb actions=''
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug origin-id "$origin"
+  open=$(origin_open_decisions "$origin")
+  while IFS=$'\t' read -r key verb _summary; do
+    [ -n "$key" ] || continue
+    [ "$verb" = needs-captain-action ] || continue
+    actions="${actions}${key}"$'\n'
+  done <<EOF
+$open
+EOF
+  [ -n "$actions" ] || return 0
+  require_tasks_axi
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    hold_is_durable "$(hold_id "$origin" "$key")" || printf '%s\n' "$key"
+  done <<EOF
+$actions
+EOF
+}
+
 # The one close implementation behind both `resolve` and `attest`. The recorded
 # close path of the hold must match the command being used, so a captain decision
 # can only ever be closed by a durable decision routed through `resolve`, and an
@@ -471,6 +550,8 @@ close_captain_hold() {  # <resolve|attest> <origin-id> <key> <text> <routed-spac
     routed=$(printf '%s\n' "$routed" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u | paste -sd' ' -)
     routed_csv=$(printf '%s\n' "$routed" | tr ' ' ',')
   fi
+  [ "$(printf '%s' "$text" | LC_ALL=C wc -c | tr -d ' ')" -le "$CLOSE_TEXT_MAX_BYTES" ] \
+    || fail "$record_noun exceeds $CLOSE_TEXT_MAX_BYTES bytes"
   digest=$(sha256_text "$text")
   require_tasks_axi
   id=$(hold_id "$origin" "$key")
@@ -557,8 +638,6 @@ command_resolve() {
   [ -f "$decision_file" ] || fail "decision file does not exist: $decision_file"
   decision=$(cat "$decision_file")
   [ -n "$decision" ] || fail "decision file must not be empty"
-  [ "$(printf '%s' "$decision" | LC_ALL=C wc -c | tr -d ' ')" -le 8192 ] \
-    || fail "decision file exceeds 8192 bytes"
   [ -n "$routed" ] || fail "at least one --routed-to task is required"
   close_captain_hold resolve "$origin" "$key" "$decision" "$routed"
 }
@@ -586,6 +665,7 @@ case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   complete) shift; command_complete "$@" ;;
   verify) shift; command_verify "$@" ;;
+  unheld-actions) shift; command_unheld_actions "$@" ;;
   resolve) shift; command_resolve "$@" ;;
   attest) shift; command_attest "$@" ;;
   -h|--help) usage ;;

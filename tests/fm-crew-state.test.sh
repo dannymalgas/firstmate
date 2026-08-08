@@ -389,6 +389,27 @@ test_stale_blocked_superseded() {
   pass "stale blocked over active run is superseded"
 }
 
+# needs-captain-action is NOT superseded by an active run. The supersede inference
+# is only sound for verbs that STOPPED the worker: a resumed run then proves the
+# gate cleared. Rule 7 of bin/fm-brief.sh's scaffold explicitly tells a worker to
+# keep working after signalling a captain action, so an active run is the expected
+# shape and proves nothing about whether the captain has acted - calling it stale
+# would read to a supervisor as "this captain action is handled" when it is not.
+test_captain_action_not_superseded_by_active_run() {
+  reset_fakes
+  local d; d=$(new_case captain-action-not-superseded)
+  make_repo_on_branch "$d/wt" fm/feat-ca-run
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-ca-run.meta" "window=fm:fm-feat-ca-run" "worktree=$d/wt" "kind=ship"
+  printf 'needs-captain-action [key=railway-env]: set RAILWAY_TOKEN in the Railway console\n' \
+    > "$d/state/feat-ca-run.status"
+  FM_FAKE_AXI_STATUS="$(run_running fm/feat-ca-run)"
+  local out; out=$(run_crew_state "$d" feat-ca-run)
+  assert_contains "$out" "state: working" "active run stays authoritative for the crew's own state"
+  assert_not_contains "$out" "superseded" "an active run must not mark a captain action stale"
+  pass "an active run does not supersede a needs-captain-action log line"
+}
+
 # (c) genuine parked run + needs-decision log AGREE -> parked, NOT superseded
 test_genuine_parked_not_superseded() {
   reset_fakes
@@ -1334,6 +1355,7 @@ test_missing_run_head_falls_back_to_current_state() {
 test_active_run_is_authoritative
 test_stale_needs_decision_superseded
 test_stale_blocked_superseded
+test_captain_action_not_superseded_by_active_run
 test_genuine_parked_not_superseded
 test_scalar_gate_parked_not_superseded
 test_gate_block_parked_not_superseded

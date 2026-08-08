@@ -518,11 +518,14 @@ if [ "$HAVE_RUN" = 1 ]; then
     fi
   fi
 
-  # Reconcile the status log. A needs-decision/needs-captain-action/blocked log
-  # line that the run-step has moved past (anything but a genuinely parked run) is
-  # deterministically stale: the gate resolved and the run resumed or finished.
+  # Reconcile the status log. A needs-decision/blocked log line that the run-step
+  # has moved past (anything but a genuinely parked run) is deterministically
+  # stale: that worker was BLOCKED on the gate, so a run that resumed or finished
+  # proves the gate cleared. needs-captain-action is deliberately absent: rule 7
+  # of bin/fm-brief.sh's scaffold permits that worker to keep working, so an active
+  # run proves nothing about whether the captain has acted.
   case "$LOG_VERB" in
-    needs-decision|needs-captain-action|blocked)
+    needs-decision|blocked)
       if [ "$RUN_STATE" != parked ]; then
         if [ "$RUN_STATE" = working ]; then
           RUN_DETAIL="$RUN_DETAIL${SEP}status-log superseded by active run"

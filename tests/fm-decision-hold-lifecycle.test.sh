@@ -604,6 +604,98 @@ EOF
   pass "a needs-captain-action queue item survives fm-teardown.sh of its originating task"
 }
 
+# The durability guarantee above only holds if something REFUSES the ordering in
+# which firstmate has not registered the hold yet. Rule 7 tells the worker to keep
+# working after signalling, so the log legitimately ends `done:` with the captain
+# still not having acted - and that is exactly the shape where a needs-decision
+# would be treated as stale. A ship task is used deliberately: the scout-only
+# `verify` gate does not run for one, so nothing but this guard stands between the
+# signal and `rm -f state/<id>.status`.
+test_unhanded_captain_action_refuses_teardown_until_handed_off() {
+  local home id hold unheld rc
+  home=$(make_home captain-action-unhanded)
+  id=sample-ship-secret
+  tasks_in "$home" add "$id" "Ship the sample secret wiring" --kind ship --repo sample --start >/dev/null \
+    || fail "could not create origin backlog fixture"
+  write_origin_meta "$home" "$id" ship
+  cat > "$home/state/$id.status" <<'EOF'
+needs-captain-action [key=railway-env]: set RAILWAY_TOKEN in the Railway console; steps in the final commit message
+working: continuing with the parts that do not depend on it
+done: implemented and committed
+EOF
+
+  # A terminal done: retires a needs-decision but must never retire a captain
+  # action, so the completion gate still sees the signal on a finished task.
+  unheld=$(run_decisions "$home" unheld-actions "$id") \
+    || fail "unheld-actions failed on a signalled captain action"
+  [ "$unheld" = railway-env ] \
+    || fail "unheld-actions did not report the unhanded captain action: '$unheld'"
+
+  set +e
+  run_teardown "$home" "$id" > "$home/unhanded.out" 2> "$home/unhanded.err"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "teardown erased a captain action that had no durable hold"
+  assert_grep "REFUSED" "$home/unhanded.err" "the captain-action teardown refusal must be explicit"
+  assert_grep "railway-env" "$home/unhanded.err" "the refusal must name the unheld key"
+  assert_present "$home/state/$id.status" "a refused teardown must preserve the only copy of the signal"
+
+  # Firstmate's handoff: register the durable item, then transfer the live status
+  # copy to it. Registration alone must not be enough to satisfy the gate's own
+  # purpose of a single Captain's Call item, but it is what discharges teardown.
+  hold=$(run_decisions "$home" hold "$id" railway-env \
+    --title "Set RAILWAY_TOKEN in Railway" --reason "captain must set the token in the console" --repo sample \
+    --close-with attest) \
+    || fail "could not register the captain-action hold"
+  run_decisions "$home" complete "$id" railway-env >/dev/null \
+    || fail "completion gate rejected the handed-off captain action"
+  assert_grep "captain-held [key=railway-env]" "$home/state/$id.status" \
+    "complete did not write the captain-held transfer line for the action key"
+
+  unheld=$(run_decisions "$home" unheld-actions "$id") \
+    || fail "unheld-actions failed after the handoff"
+  [ -z "$unheld" ] || fail "unheld-actions still reports a handed-off action: '$unheld'"
+
+  run_teardown "$home" "$id" >/dev/null 2> "$home/handed-off.err" \
+    || fail "handed-off captain action blocked teardown: $(cat "$home/handed-off.err")"
+  [ ! -e "$home/state/$id.status" ] \
+    || fail "teardown did not remove the origin status file after the handoff"
+  assert_contains "$(tasks_in "$home" show "$hold" --full)" "state: queued" \
+    "the handed-off captain action did not survive teardown as a queued hold"
+
+  pass "an unhanded needs-captain-action refuses teardown until firstmate registers and transfers it"
+}
+
+# The close-path parity the header claims: both paths write their text into the
+# same durable backlog body, so both are bounded by the same byte cap.
+test_close_paths_share_the_durable_text_byte_cap() {
+  local home id big
+  home=$(make_home close-text-cap)
+  id=sample-oversized-close
+  tasks_in "$home" add "$id" "Bound the sample close text" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create origin backlog fixture"
+  write_origin_meta "$home" "$id"
+  printf 'needs-captain-action [key=oversize]: do the thing\n' > "$home/state/$id.status"
+  run_decisions "$home" hold "$id" oversize \
+    --title "Oversized close text" --reason "captain must do the thing" --repo sample \
+    --close-with attest >/dev/null || fail "could not register the action hold"
+
+  big=$(LC_ALL=C awk 'BEGIN { while (i++ < 8193) printf "x" }')
+  if run_decisions "$home" attest "$id" oversize --attestation "$big" \
+    > "$home/oversize-attest.out" 2> "$home/oversize-attest.err"; then
+    fail "attest wrote an unbounded attestation into the shared backlog"
+  fi
+  assert_contains "$(cat "$home/oversize-attest.err")" "exceeds 8192 bytes" \
+    "the attestation refusal did not name the shared byte cap"
+  assert_contains "$(tasks_in "$home" show "$id-decision-oversize" --full)" "state: queued" \
+    "a refused oversized attest closed the hold"
+
+  run_decisions "$home" attest "$id" oversize --attestation "did the thing" >/dev/null \
+    || fail "a bounded attestation was rejected"
+
+  pass "resolve and attest share one byte cap on the text they write into the backlog"
+}
+
 test_attest_closes_captain_action_with_no_routed_work() {
   local home id hold show
   home=$(make_home captain-action-attest)
@@ -782,6 +874,8 @@ test_terminal_single_owner_status_decision_does_not_block_empty_inventory
 test_secondmate_hold_stays_in_authoritative_home
 test_resolve_matches_quoted_blocked_by_edges
 test_captain_action_hold_survives_origin_teardown
+test_unhanded_captain_action_refuses_teardown_until_handed_off
+test_close_paths_share_the_durable_text_byte_cap
 test_attest_closes_captain_action_with_no_routed_work
 test_attest_cannot_close_a_captain_decision_hold
 test_attest_partial_failure_leaves_hold_open_and_retry_recovers

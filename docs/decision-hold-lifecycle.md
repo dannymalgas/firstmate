@@ -8,6 +8,8 @@ It diverges from a decision only at close: `resolve` records a written decision,
 The worker never runs `hold` itself: `bin/fm-brief.sh`'s scaffold rule 7 is signal-only, because a crewmate's brief forbids writes outside its own worktree apart from its report and status file.
 Firstmate owns the backlog and registers the hold on its own side of that boundary when it reads the crew's `needs-captain-action` event, exactly as it already acts on `needs-decision` - see `AGENTS.md` section 10.
 That ownership split is what makes the item durable: the status file is deleted at teardown and a PR body scrolls away, so only the backlog item survives.
+Registration alone is half the handoff: `complete` with the same key writes the `captain-held [key=...]` transfer line that retires the live status copy, so firstmate runs it right after `hold` rather than leaving the same Captain's Call item surfacing from both places.
+Because the crew keeps working after signalling, its own `done:` cannot be the discharge, and two mechanisms below enforce that the handoff actually happened.
 
 ## Mechanism
 
@@ -31,7 +33,14 @@ It verifies every listed identity against tasks-axi before recording completion.
 For an open keyed status decision, it appends a `captain-held [key=<key>]: ...` transfer event only after the matching backlog hold is durable.
 `bin/fm-classify-lib.sh` recognizes that transfer as closing the live status copy without claiming that the captain has answered it.
 
+A terminal `done:`/`failed:` line from a single-owner task retires a still-open `needs-decision` or `blocked` entry from the gate's view, because that worker was told to stop on it, so its later terminal line is proof the gate went stale.
+It does not retire a `needs-captain-action`: rule 7 instructs that worker to keep working and finish while the captain has not yet acted, so a terminal line proves nothing about the captain.
+A captain action is discharged by handoff instead, which is why `complete` and `verify` keep demanding a durable hold for one even on a finished task, and why the worker is never asked to write a closing line itself.
+
 Scout teardown calls the script's read-only `verify` subcommand after checking for the report and before removing any source state.
+Ship and scout teardown alike also call the read-only `unheld-actions` subcommand, which prints every still-open `needs-captain-action` key with no durable captain hold yet; `bin/fm-teardown.sh` refuses while it prints anything, since the step that follows deletes `state/<id>.status`.
+It consults tasks-axi only when at least one action is open, so a teardown with no captain action costs a single status-file read.
+On the normal path firstmate has already registered the hold when it read the wake, so the gate is silent; it exists for the ordering where it has not.
 The `--force` path remains the explicit captain-approved discard escape hatch.
 
 The `resolve` subcommand requires a decision file and at least one existing dependent task whose structured `blocked-by` edge points to the hold.
@@ -45,6 +54,7 @@ An exact retry can finish a partial routing operation, while a changed attestati
 A failed intermediate step leaves the hold open, same as `resolve`.
 "Same as `resolve`" is structural rather than a copied convention: both commands are the one `close_captain_hold` implementation parameterized by close path, so identity construction, drift rejection, dependency-edge clearing, close ordering, and fail-safe-open behavior cannot drift between them.
 Only the required inputs and the body labels differ, and the attestation carries no parenthesis restriction because it is written into the hold body - the same field `resolve` fills with arbitrary decision text - rather than into the `(hold: ...)` reason.
+The 8192-byte bound on that text lives in the shared close implementation rather than in either command's input handling, so a decision and an attestation are bounded identically before reaching the shared `data/backlog.md`.
 `verify_hold_durable` (used by `complete`/`verify`) accepts either a resolved decision body or an attested action body as durable closure, so the shared investigation/visual-review completion gate and scout teardown's `verify` call work unchanged for either.
 
 ## Structured read surfaces
@@ -185,6 +195,37 @@ $ bash tests/fm-classify-lib-captain-action.test.sh
 
 $ shellcheck -x bin/fm-decision-hold.sh bin/fm-brief.sh bin/fm-crew-state.sh bin/fm-fleet-snapshot.sh
 (no output)
+
+$ git diff --check
+(no output)
+```
+
+#### Handoff-enforcement follow-up (2026-08-08)
+
+The handoff a captain action is discharged by is now enforced rather than described.
+The status fold's terminal-line retirement was narrowed to the verbs that stop their worker, the read-only `unheld-actions` guard was added and wired into ordinary ship and scout teardown, `complete` was written into firstmate's stated procedure, the close-text byte cap moved into the shared close implementation, and `needs-captain-action` was removed from `bin/fm-crew-state.sh`'s supersede-by-active-run reconciliation.
+
+```text
+$ bash tests/fm-decision-hold-lifecycle.test.sh
+(all pre-existing rows unchanged, plus)
+ok - an unhanded needs-captain-action refuses teardown until firstmate registers and transfers it
+ok - resolve and attest share one byte cap on the text they write into the backlog
+
+$ bash tests/fm-crew-state.test.sh
+(all pre-existing rows unchanged, plus)
+ok - an active run does not supersede a needs-captain-action log line
+all fm-crew-state tests passed
+
+$ bash tests/fm-brief.test.sh
+$ bash tests/fm-classify-lib-captain-action.test.sh
+$ bash tests/fm-fleet-snapshot-view.test.sh
+(all rows pass)
+
+$ bash tests/fm-teardown.test.sh
+(one failure: the same environment-dependent herdr-adapter-preflight case, reproduced identically with these changes stashed)
+
+$ bin/fm-lint.sh
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
 
 $ git diff --check
 (no output)
