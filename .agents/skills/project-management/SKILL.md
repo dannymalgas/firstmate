@@ -4,7 +4,8 @@ description: >-
   Agent-only procedure for Firstmate project management.
   Use before adding, creating, removing, or initializing a project.
   Cloning or registering a project is add intake and uses the same trigger.
-  Owns project add, create, clone, remove, initialization, registry, delivery-mode, autonomy, and outward-consent decisions.
+  Also use whenever a project's work changes character - a proof-of-concept lands, feature work begins - to propose a revised project intent line.
+  Owns project add, create, clone, remove, initialization, registry, delivery-mode, autonomy, outward-consent, and project-intent-line decisions.
 user-invocable: false
 metadata:
   internal: true
@@ -32,6 +33,17 @@ If the owning second mate cannot accept the route, report that concrete blocker 
 Resolve the project name, destination, delivery posture, and autonomy posture before changing local or remote state.
 Keep a newly added clone and its registry entry consistent, and roll back only artifacts created by the incomplete operation when a later initialization step fails and that rollback is safe.
 Do not overwrite or repurpose an existing path.
+
+## Project intent line
+
+Distinct from the registry description above: the description says what a project *is*, the intent line says what finishing it gets the captain - *"once shipped, the captain can present the drill game."*
+It lives as an indented continuation line beneath the project's registry entry; `bin/fm-project-mode.sh`'s header owns the exact format and confirms its parser never matches it.
+It is a mutable current-goal line, revised as the work moves - never a milestone list, and never written once at registration.
+Never write it into the project's own repo: `AGENTS.md` section 6 keeps captain-private strategy out of project memory.
+
+Propose a revision whenever a project's work changes character - a proof-of-concept lands, feature work begins, scope shifts - by stating one sentence to the captain and writing it only after they accept or correct it.
+The captain may also set or correct it by saying it at any other time; write exactly what they say.
+The file stays hand-editable throughout: nothing about this procedure requires a command to change an intent line, and the captain may edit it directly.
 
 ## Delivery posture
 
@@ -90,3 +102,4 @@ If any dependency or unlanded work exists, stop and report it before changing an
 Never issue a raw removal command from Firstmate.
 Once that preflight confirms none of the above and the captain's approval is concrete, AGENTS.md hard rule 1's captain-approved project operation exception authorizes firstmate to remove the clone directly and update its registry entry to match.
 When a clone has already been removed through an approved removal, or the registry is provably stale because no clone exists, remove its registry line so navigation matches reality.
+Remove the indented intent line beneath that entry with it, so a removed project's intent never survives as a continuation of the entry above it.

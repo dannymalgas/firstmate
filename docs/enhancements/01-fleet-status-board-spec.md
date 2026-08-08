@@ -24,9 +24,9 @@ The captain can **answer from the board** — pick an option, write their own re
 
 ---
 
-## 2. Prerequisites — firstmate must record two things it does not record today
+## 2. Prerequisites - two things firstmate must record before the board
 
-Both ship **before** the board. Neither is board scope.
+Both ship **before** the board. Neither is board scope. §2.2 has shipped; §2.1 has not.
 
 ### 2.1 Captain-only manual actions ([#4](https://github.com/dannymalgas/firstmate/issues/4), [#12](https://github.com/dannymalgas/firstmate/issues/12))
 
@@ -40,14 +40,15 @@ Required:
 - **A standing rule in `bin/fm-brief.sh`'s scaffold** so this stops being reinvented per task, requiring the full ordered steps in a fixed discoverable place — the task's own `report.md` or PR body under a fixed heading.
 - **Project-side runbooks stay allowed** (the captain's standing preference, `data/captain.md` "Working style"). What is ruled out is steps existing *only* in a project repo with nothing in firstmate pointing at them. **A resolvable pointer is mandatory.**
 
-### 2.2 The project intent line ([#11](https://github.com/dannymalgas/firstmate/issues/11))
+### 2.2 The project intent line ([#11](https://github.com/dannymalgas/firstmate/issues/11)) - shipped
 
-One line per project saying what finishing it gets the captain — *"once done I can present the drill game"*. Distinct from the existing registry **description**, which says what the project *is*.
+One line per project saying what finishing it gets the captain - *"once done I can present the drill game"*. Distinct from the existing registry **description**, which says what the project *is*.
 
-- **A mutable current-goal line, revised as the work moves.** Not a milestone list, not written once.
-- **Lives as an indented line under the project's entry in `data/projects.md`.** Zero parser cost: `bin/fm-project-mode.sh:60-74` matches only `$1=="-" && $2==<name>`, so an indented continuation line is ignored entirely.
-- **Never in the project's own repo** — `AGENTS.md` §6 keeps captain-private strategy out of project memory.
-- **Firstmate proposes the revision** when a project's work changes character; the captain accepts or corrects. The file stays hand-editable.
+- **Registry format** - the indented line under the project's entry in `data/projects.md`, and what it costs the parser - is owned by the header of [`bin/fm-project-mode.sh`](../../bin/fm-project-mode.sh) and pinned by `tests/fm-project-mode.test.sh`.
+- **Upkeep** - firstmate proposing a revision when a project's work changes character, and the file staying hand-editable - is owned by the [`project-management` skill](../../.agents/skills/project-management/SKILL.md).
+- **Never in the project's own repo** - `AGENTS.md` §6 keeps captain-private strategy out of project memory.
+
+The board reads the line as the project row's intent (§5.1) and adds nothing to that contract.
 
 ---
 

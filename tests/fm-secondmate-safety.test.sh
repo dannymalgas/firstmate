@@ -135,6 +135,55 @@ EOF
   pass "seed allows overlapping project clone lists and drops the owns/owner routing"
 }
 
+test_home_seed_resync_drops_orphaned_intent_lines() {
+  # A re-seed rewrites every selected project's registry entry at the bottom of
+  # the home's registry. The indented intent continuation line beneath that
+  # entry (header of bin/fm-project-mode.sh) has to leave with it: left behind,
+  # it reads as the intent of whichever entry now precedes it. An entry this
+  # re-seed does not mention keeps its own intent line exactly where it was.
+  local home sub expected
+  home="$TMP_ROOT/intent-resync-main"
+  sub="$TMP_ROOT/intent-resync-sub"
+  mkdir -p "$home/projects" "$home/data" "$home/state"
+  fm_git_init_commit "$home/projects/alpha"
+  fm_git_init_commit "$home/projects/beta"
+  fm_git_add_origin "$home/projects/alpha" "$TMP_ROOT/remotes/intent-resync-alpha.git"
+  fm_git_add_origin "$home/projects/beta" "$TMP_ROOT/remotes/intent-resync-beta.git"
+  cat > "$home/data/projects.md" <<EOF
+- alpha [direct-PR] - alpha project (added 2026-06-22)
+  intent: once the importer lands I can retire the spreadsheet
+- beta [direct-PR] - beta project (added 2026-06-22)
+EOF
+
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='alpha and beta work' \
+    FM_SECONDMATE_SCOPE='alpha and beta work' \
+    "$ROOT/bin/fm-home-seed.sh" resync "$sub" alpha beta >/dev/null \
+    || fail "initial seed failed"
+  assert_no_grep 'intent:' "$sub/data/projects.md" \
+    "seeding copied the captain-private intent line into the secondmate home"
+
+  cat > "$sub/data/projects.md" <<EOF
+- keeper [direct-PR] - a project this re-seed never mentions (added 2026-06-22)
+  intent: once the archive exports I can retire the old laptop
+- alpha [direct-PR] - alpha project (added 2026-06-22)
+  intent: once the scoring pass lands I can demo it to the band
+- beta [direct-PR] - beta project (added 2026-06-22)
+EOF
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='alpha and beta work' \
+    FM_SECONDMATE_SCOPE='alpha and beta work' \
+    "$ROOT/bin/fm-home-seed.sh" resync "$sub" alpha beta >/dev/null \
+    || fail "re-seed failed"
+
+  expected="- keeper [direct-PR] - a project this re-seed never mentions (added 2026-06-22)
+  intent: once the archive exports I can retire the old laptop
+- alpha [direct-PR] - alpha project (added 2026-06-22)
+- beta [direct-PR] - beta project (added 2026-06-22)"
+  [ "$(cat "$sub/data/projects.md")" = "$expected" ] \
+    || fail "re-seed registry mismatch; got:
+$(cat "$sub/data/projects.md")"
+  pass "registry resync drops a rewritten entry's intent line and keeps an unmentioned entry's"
+}
+
 test_home_seed_validate_rejects_unparseable_registry_entry() {
   local home err
   home="$TMP_ROOT/unparseable-registry-home"
@@ -2663,6 +2712,7 @@ EOF
 test_fm_home_parameterization
 test_lock_status_is_per_home
 test_seed_allows_overlapping_clones_and_drops_owner
+test_home_seed_resync_drops_orphaned_intent_lines
 test_home_seed_validate_rejects_unparseable_registry_entry
 test_home_seed_refuses_broken_registry_symlink
 test_home_seed_refuses_unreadable_registry
