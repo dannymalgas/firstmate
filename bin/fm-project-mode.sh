@@ -49,6 +49,13 @@
 #
 # An unknown/missing project or unknown mode falls back to "no-mistakes off" and warns
 # to stderr, so a typo never silently drops the gate.
+#
+# The line grammar above is implemented once, in bin/fm-project-registry-lib.sh,
+# and shared with bin/fm-fleet-snapshot.sh's project_registry field (every
+# registered project's name/mode/yolo/description/intent, for the fleet status
+# board's project rows) so the two callers cannot drift into two dialects of
+# the same file. This file stays the format's documentation owner; the lib
+# owns only the parse.
 # Usage: fm-project-mode.sh [--raw] <project-name>
 set -eu
 
@@ -57,6 +64,9 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 REG="$DATA/projects.md"
+
+# shellcheck source=bin/fm-project-registry-lib.sh
+. "$SCRIPT_DIR/fm-project-registry-lib.sh"
 RAW=0
 if [ "${1:-}" = "--raw" ]; then
   RAW=1
@@ -70,21 +80,7 @@ if [ ! -f "$REG" ]; then
   exit 0
 fi
 
-# awk emits "<mode> <yolo>" (one line) or nothing if the project is absent.
-parsed=$(awk -v n="$NAME" '
-  $1=="-" && $2==n {
-    mode="no-mistakes"; yolo="off";
-    if ($3 ~ /^\[/) {
-      s="";
-      for (i=3; i<=NF; i++) { s = s (s==""?"":" ") $i; if ($i ~ /\]$/) break }
-      gsub(/^\[|\]$/, "", s);           # strip the surrounding brackets
-      k = split(s, a, " ");
-      if (a[1] != "" && a[1] != "+yolo") mode = a[1];
-      for (j=1; j<=k; j++) if (a[j]=="+yolo") yolo="on";
-    }
-    print mode, yolo; exit
-  }
-' "$REG")
+parsed=$(fm_project_registry_lookup "$REG" "$NAME")
 
 if [ -z "$parsed" ]; then
   echo "warn: project \"$NAME\" not in registry; defaulting to no-mistakes off" >&2

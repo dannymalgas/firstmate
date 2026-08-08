@@ -851,8 +851,55 @@ test_parked_scout_decision_stays_pending() {
   pass "a scout still parked at a decision stays pending (terminal clear does not over-fire)"
 }
 
+test_project_registry_present_with_mixed_entries() {
+  local home out
+  home=$(make_home project-registry-present)
+  cat > "$home/data/projects.md" <<'EOF'
+# Projects
+
+- commuta [no-mistakes +yolo] - personal podcast/audiobook PWA (added 2026-07-31)
+  intent: once done I can present the drill game
+- tuimel [no-mistakes] - social/media app (added 2026-08-06)
+- legacy-proj - a project with no bracket and no intent (added 2025-01-01)
+EOF
+  out=$(FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e --arg path "$home/data/projects.md" '
+    .project_registry.path == $path
+      and .project_registry.present == true
+      and (.project_registry.records | length) == 3
+      and .project_registry.records[0].name == "commuta"
+      and .project_registry.records[0].mode == "no-mistakes"
+      and .project_registry.records[0].yolo == "on"
+      and .project_registry.records[0].description == "personal podcast/audiobook PWA"
+      and .project_registry.records[0].added == "2026-07-31"
+      and .project_registry.records[0].intent == "once done I can present the drill game"
+      and .project_registry.records[1].name == "tuimel"
+      and .project_registry.records[1].yolo == "off"
+      and .project_registry.records[1].intent == null
+      and .project_registry.records[2].name == "legacy-proj"
+      and .project_registry.records[2].mode == "no-mistakes"
+      and .project_registry.records[2].yolo == "off"
+      and .project_registry.records[2].intent == null
+  ' >/dev/null || fail "project_registry must carry every registered project's mode, yolo, description, added, and intent: $out"
+  pass "project_registry dumps every registered project (bracketed, legacy, and with an intent line) in registry order"
+}
+
+test_project_registry_absent_is_honest_not_fabricated() {
+  local home out
+  home=$(make_home project-registry-absent)
+  out=$(FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e --arg path "$home/data/projects.md" '
+    .project_registry.path == $path
+      and .project_registry.present == false
+      and (.project_registry.records | length) == 0
+  ' >/dev/null || fail "an absent data/projects.md must be represented honestly, never with fabricated rows: $out"
+  pass "an absent data/projects.md reports present:false with an empty records[], never fabricated rows"
+}
+
 test_empty_fleet_json
 test_fixture_snapshot_json
+test_project_registry_present_with_mixed_entries
+test_project_registry_absent_is_honest_not_fabricated
 test_main_inventory_orphan_and_unstructured_disclosure
 test_normalized_roles_and_plural_blocker_readiness
 test_event_hints_follow_reconciled_current_state

@@ -32,6 +32,20 @@
 #     endpoint.exists is the cheap backend endpoint-presence read.
 #     endpoint.agent_alive is populated for secondmates only, where it is useful
 #     return-channel supervision data; other tasks use "not_checked".
+#   project_registry: {path,present,records[]} - the registered project table
+#     from data/projects.md, parsed through the single grammar owned by
+#     bin/fm-project-mode.sh's header and shared via
+#     bin/fm-project-registry-lib.sh so this dump cannot drift from that
+#     script's single-project lookup. Each record is
+#     {name,mode,yolo,description,added,intent}; an optional field the
+#     registry line never wrote (no mode bracket, no added date, no intent
+#     line) reads null, matching the rest of this schema's null-for-absent
+#     convention. mode and yolo mirror tasks[].mode/tasks[].yolo's string
+#     forms. An absent data/projects.md is represented honestly, the same
+#     shape backlog uses for a missing data/backlog.md: present:false with an
+#     empty records[], never a fabricated row. Additive to schema
+#     fm-fleet-snapshot.v1 - every existing field is unchanged, so the schema
+#     id does not bump.
 #   scout_reports[]: present data/<id>/report.md pointers.
 #   main_inventory: {valid,reason,orphan_in_flight[],unstructured_current_count} -
 #     main-home current-inventory checks shared with secondmate_home_summary_json
@@ -137,6 +151,9 @@ validate_positive_bound FM_SNAPSHOT_REGISTRY_TIMEOUT "$FM_SNAPSHOT_REGISTRY_TIME
 # shellcheck source=bin/fm-timeout-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-timeout-lib.sh"  # fm_run_timed: the shared hard bound
+# shellcheck source=bin/fm-project-registry-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-project-registry-lib.sh"  # fm_project_registry_dump: shared data/projects.md grammar
 
 usage() {
   cat <<'EOF'
@@ -398,6 +415,21 @@ backlog_json() {  # [<backlog-path>] - defaults to this home's $BACKLOG
         else . end)
     | del(.section,.order)
   ' < "$backlog"
+}
+
+project_registry_json() {  # [<registry-path>] - defaults to this home's data/projects.md
+  local reg=${1:-$DATA/projects.md}
+  if [ ! -f "$reg" ]; then
+    jq -n --arg path "$reg" '{path:$path,present:false,records:[]}'
+    return 0
+  fi
+  fm_project_registry_dump "$reg" | jq -Rn --arg path "$reg" '
+    def emptynull: if . == "" then null else . end;
+    [ inputs | select(length > 0) | split("\u001f") |
+      {name:.[0], mode:.[1], yolo:.[2],
+       description:(.[3] | emptynull), added:(.[4] | emptynull), intent:(.[5] | emptynull)} ]
+    | {path:$path, present:true, records:.}
+  '
 }
 
 task_json_lines() {
@@ -1349,6 +1381,7 @@ scout_report_lines() {
 
 BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
 TASKS_JSON=$(task_json_lines) || { echo "fm-fleet-snapshot: task snapshot failed" >&2; exit 1; }
+PROJECT_REGISTRY_JSON=$(project_registry_json) || { echo "fm-fleet-snapshot: project registry read failed" >&2; exit 1; }
 
 if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
   secondmate_home_summary_json "$BACKLOG_JSON" "$TASKS_JSON" \
@@ -1374,6 +1407,7 @@ jq -n \
   --arg projects "$PROJECTS" \
   --argjson backlog "$BACKLOG_JSON" \
   --argjson tasks "$TASKS_JSON" \
+  --argjson project_registry "$PROJECT_REGISTRY_JSON" \
   --argjson main_inventory "$MAIN_INVENTORY_JSON" \
   --argjson scout_reports "$SCOUT_REPORTS_JSON" \
   --argjson secondmate_current "$SECONDMATE_CURRENT_JSON" \
@@ -1388,6 +1422,7 @@ jq -n \
      roots:{fm_root:$fm_root,state:$state,data:$data,config:$config,projects:$projects},
      backlog:$backlog,
      tasks:($tasks | map(. + {backlog:backlog_by_id(.id)})),
+     project_registry:$project_registry,
      main_inventory:$main_inventory,
      scout_reports:($scout_reports | map(. + {kind:report_kind(.id)})),
      secondmate_current:$secondmate_current,
