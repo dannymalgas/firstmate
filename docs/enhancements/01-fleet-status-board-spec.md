@@ -18,7 +18,7 @@ A visual surface, run beside a firstmate home and reached from the captain's pho
 
 The captain can **answer from the board** — pick an option, write their own reply, or mark a hands-on job done. Nothing more.
 
-**It is a reader, not new plumbing.** `bin/fm-fleet-snapshot.sh --json` (schema `fm-fleet-snapshot.v1`) already carries everything above except the two additions in §2. `bin/fm-fleet-view.sh` proves a ~90-line `jq` filter renders it completely. **Nothing here re-parses raw state files.**
+**It is a reader, not new plumbing.** `bin/fm-fleet-snapshot.sh --json` (schema `fm-fleet-snapshot.v1`) already carries everything above once the two prerequisites in §2 are recorded, and both have now shipped. `bin/fm-fleet-view.sh` proves a ~90-line `jq` filter renders it completely. **Nothing here re-parses raw state files.**
 
 **Build, don't adopt** ([#2](https://github.com/dannymalgas/firstmate/issues/2)). No supported runtime ships a fleet board; every purpose-built agent dashboard insists on owning agent lifecycle; every generic kanban insists on owning a write-side card model. Claude Code's Agent View is the closest and is scoped to its own sessions with no external-feed door.
 
@@ -26,19 +26,18 @@ The captain can **answer from the board** — pick an option, write their own re
 
 ## 2. Prerequisites - two things firstmate must record before the board
 
-Both ship **before** the board. Neither is board scope. §2.2 has shipped; §2.1 has not.
+Both ship **before** the board. Neither is board scope. Both have shipped.
 
-### 2.1 Captain-only manual actions ([#4](https://github.com/dannymalgas/firstmate/issues/4), [#12](https://github.com/dannymalgas/firstmate/issues/12))
+### 2.1 Captain-only manual actions ([#4](https://github.com/dannymalgas/firstmate/issues/4), [#12](https://github.com/dannymalgas/firstmate/issues/12)) - shipped
 
-Today firstmate has a genuinely structured path for captain **decisions** (`needs-decision:` → `fm-decision-hold.sh hold --kind captain` → the snapshot's `captain_actionable`), and **nothing at all** for captain **manual actions** — the secrets and provider-console clicks that are the captain's stated pain. What exists is an unenforced habit ("CAPTAIN ACTION LIST") reinvented in five separate briefs, invisible to the snapshot, and in one real case written into a project repo the board would never open.
+The secrets and provider-console clicks that are the captain's stated pain, as distinct from a captain **decision**, where a choice is being made. What existed before was an unenforced habit ("CAPTAIN ACTION LIST") reinvented in five separate briefs, invisible to the snapshot, and in one real case written into a project repo the board would never open.
 
-Required:
+- **The status verb** `needs-captain-action [key=<slug>]: <what to provide/click, and where the steps live>` — its membership in `FM_CLASSIFY_CAPTAIN_RE_DEFAULT` and its place in the opens/closes fold are owned by the header of [`bin/fm-classify-lib.sh`](../../bin/fm-classify-lib.sh) and pinned by `tests/fm-classify-lib-captain-action.test.sh`. It flows into `hints.open_decisions` with no new snapshot field.
+- **The persistent captain-gated queue item and its done-attestation** — the same `hold` identity raised with `--close-with attest` and closed by `attest` rather than `resolve`, plus the `unheld-actions` guard that makes `bin/fm-teardown.sh` refuse while a signalled action has no hold, since that cleanup deletes `state/<id>.status` — are owned by the header of [`bin/fm-decision-hold.sh`](../../bin/fm-decision-hold.sh). [`decision-hold-lifecycle.md`](../decision-hold-lifecycle.md) records the mechanism and its regression evidence, and the [`decision-hold-lifecycle` skill](../../.agents/skills/decision-hold-lifecycle/SKILL.md) owns the policy.
+- **Who records it** — the crew only signals the verb; firstmate creates the durable item on its own side of the worktree boundary. `AGENTS.md` §10 owns that split.
+- **The standing rule** requiring the full ordered steps under a fixed `## Captain action` heading in the task's own report, PR body, or final commit message body is rule 7 of the scaffold [`bin/fm-brief.sh`](../../bin/fm-brief.sh) writes, pinned by `tests/fm-brief.test.sh`. **Project-side runbooks stay allowed** (the captain's standing preference, `data/captain.md` "Working style"); what is ruled out is steps existing *only* in a project repo with nothing in firstmate pointing at them, so **a resolvable pointer is mandatory** wherever the steps live.
 
-- **A status verb** `needs-captain-action [key=<slug>]: <what to provide/click, and where the steps live>` — added to `FM_CLASSIFY_CAPTAIN_RE_DEFAULT` and the opens/closes lists in `bin/fm-classify-lib.sh:263-276`, mechanically the same change `paused:` and `captain-held:` already are. Flows into `hints.open_decisions` for free.
-- **A persistent captain-gated queue item**, mirroring today's `hold --kind captain`. **This half is load-bearing, not optional**: `bin/fm-teardown.sh:351` deletes `state/<id>.status`, and a captain-action list is almost always produced at the *end* of a job — a status-only record would evaporate minutes after being written.
-- **A done-attestation** to close it. `fm-decision-hold.sh resolve` cannot be reused: it demands decision *text*, and "I clicked the button" is not a decision. Shape is #12's to define; §6.3 is the consumer.
-- **A standing rule in `bin/fm-brief.sh`'s scaffold** so this stops being reinvented per task, requiring the full ordered steps in a fixed discoverable place — the task's own `report.md` or PR body under a fixed heading.
-- **Project-side runbooks stay allowed** (the captain's standing preference, `data/captain.md` "Working style"). What is ruled out is steps existing *only* in a project repo with nothing in firstmate pointing at them. **A resolvable pointer is mandatory.**
+The board renders the resulting item as a hands-on job (§5.3), closes it through §6.3, and adds nothing to that contract.
 
 ### 2.2 The project intent line ([#11](https://github.com/dannymalgas/firstmate/issues/11)) - shipped
 
@@ -127,7 +126,7 @@ When nothing needs the captain, the section says **"Nothing needs you"** plainly
 A compact strip **below** the project rows, built only from records that survive cleanup:
 
 - **What landed** — backlog Done entries, with merge date and PR link.
-- **Which decisions got resolved** — captain holds that reached Done, whose decision text `fm-decision-hold.sh resolve` writes into the hold body.
+- **Which captain items closed** — captain holds that reached Done: a decision carrying the text `fm-decision-hold.sh resolve` writes into the hold body, or a hands-on action carrying the attestation `attest` writes into that same field.
 
 A handful of lines. If it wants more room, it has become a timeline — which was rejected, because work-started events and failures live in `state/<id>.status`, which teardown deletes, so showing them would need a *third* prerequisite change.
 
@@ -169,7 +168,7 @@ Three actions. Each shells out to an existing guarded command; the board never r
 |---|---|
 | Answer a question | `FM_HOME=<home> bin/fm-send.sh <task-id> --resolve-key <key> "<answer>"` |
 | Resolve a queued captain decision | `bin/fm-decision-hold.sh resolve <origin-id> <key> --decision-file <path> --routed-to <task-id>…` |
-| Mark a hands-on job done | *(the done-attestation from §2.1 — #12 defines it)* |
+| Mark a hands-on job done | `bin/fm-decision-hold.sh attest <origin-id> <key> --attestation "<what the captain did>"` |
 
 - `--resolve-key` is what closes the open decision record. Without it the decision stays open and keeps resurfacing.
 - `FM_HOME` must be explicit — `fm-send` refuses to resolve a target without it, so an answer cannot land in the wrong home.
@@ -182,7 +181,7 @@ Three actions. Each shells out to an existing guarded command; the board never r
 Both write paths already fail in a way the board can trust:
 
 - `fm-send` **exits non-zero when a swallowed Enter is positively confirmed**, precisely so a caller knows the instruction did not land.
-- `fm-decision-hold.sh resolve` leaves the hold **open** if it fails before the final step.
+- `fm-decision-hold.sh resolve` and `attest` are one close implementation and leave the hold **open** if either fails before the final step.
 
 The board reports the command's actual result: *sending…* until it returns, then success, or a plain statement that the answer did not land and why — **with the captain's typed text still on screen**. An optimistic "sent" that drops an answer is worse than no board.
 

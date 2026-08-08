@@ -735,7 +735,9 @@ secondmate_home_summary_json() {  # <backlog-json> <tasks-json>
        elif ($unknown_children | length) > 0 then {kind:"child_current_unavailable",ids:($unknown_children | map(.id))}
        else {kind:null,ids:[]} end) as $invalidity
     | (if $valid | not then "unknown"
-       elif any($decisions_all[]; .verb == "needs-decision" or .verb == "captain-hold") then "captain_decision"
+       elif any($decisions_all[];
+                .verb == "needs-decision" or .verb == "needs-captain-action"
+                or .verb == "captain-hold") then "captain_decision"
        elif ($active_all | length) > 0 then "active_child_work"
        elif ($holds_all | length) > 0 then "externally_held"
        else "no_active_work" end) as $state
@@ -1081,9 +1083,9 @@ parent_evidence_reconciliation_json() {  # <summary-json> <activities-json> <dec
            $e + {verdict:"inconclusive",compared_to:null,matched:null}
          end ]) as $activity_results
     | ([ $decisions[] as $e
-         | if $e.verb == "needs-decision" then
+         | if $e.verb == "needs-decision" or $e.verb == "needs-captain-action" then
              ([ $summary.decisions_open[]
-                | select(.verb == "needs-decision")
+                | select(.verb == $e.verb)
                 | select(if ($e.key | keyed) then .key == $e.key else true end)
                 | {surface:"decisions_open",id,key,verb}]) as $matches
              | result($e; $matches;

@@ -637,6 +637,78 @@ test_open_decision_survives_later_unrelated_event() {
   pass "durable fold keeps an open decision past a later unrelated event"
 }
 
+# needs-captain-action flows into hints.open_decisions through the same durable
+# fold as needs-decision/blocked (bin/fm-classify-lib.sh), with NO snapshot schema
+# change: it appears in the generic open_decisions list with its own verb, but
+# deliberately does not set pending_decision (that hint stays needs-decision-only,
+# since a hands-on captain action is not a choice) or blocked_event (it is not a
+# wedge either).
+test_needs_captain_action_flows_into_open_decisions_without_new_fields() {
+  local home fakebin out
+  home=$(make_home captain-action-hints)
+  fm_write_meta "$home/state/captain-action-task.meta" \
+    "window=firstmate:fm-captain-action-task" \
+    "worktree=$home/projects/captain-action-task" \
+    "project=alpha" \
+    "harness=claude" \
+    "kind=ship" \
+    "mode=ship"
+  mkdir -p "$home/projects/captain-action-task"
+  record_claude_idle "$home/state" captain-action-task
+  printf 'needs-captain-action [key=railway-env]: set RAILWAY_TOKEN in the Railway console; steps in this PR body\n' \
+    > "$home/state/captain-action-task.status"
+  fakebin=$(make_fakebin "$home")
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '
+    .tasks[] | select(.id == "captain-action-task")
+    | (.hints.open_decisions | length) == 1
+      and .hints.open_decisions[0].key == "railway-env"
+      and .hints.open_decisions[0].verb == "needs-captain-action"
+      and .hints.pending_decision == false
+      and .hints.blocked_event == false
+  ' >/dev/null || fail "needs-captain-action did not surface in open_decisions with the expected hint shape: $out"
+  pass "needs-captain-action flows into hints.open_decisions with no new snapshot field"
+}
+
+# The secondmate home-summary `state` field is what a reader consults to decide
+# whether the captain must act, so a live needs-captain-action must flip it to
+# captain_decision exactly as needs-decision does - even while the child keeps
+# working on the rest of the task, which is the case rule 7 explicitly permits.
+test_needs_captain_action_sets_the_home_summary_captain_state() {
+  local home fakebin out
+  home=$(make_home captain-action-home-summary)
+  mkdir -p "$home/projects/captain-action-worktree"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] captain-action-task - Captain Action Task (repo: alpha) (kind: ship) (since 2026-07-07)
+
+## Queued
+
+## Done
+EOF
+  fm_write_meta "$home/state/captain-action-task.meta" \
+    "window=firstmate:fm-captain-action-task" \
+    "worktree=$home/projects/captain-action-worktree" \
+    "project=alpha" \
+    "harness=claude" \
+    "kind=ship" \
+    "mode=ship"
+  record_claude_idle "$home/state" captain-action-task
+  cat > "$home/state/captain-action-task.status" <<'EOF'
+needs-captain-action [key=railway-env]: set RAILWAY_TOKEN in the Railway console; steps in this PR body
+working: continuing the rest of the task
+EOF
+  fakebin=$(make_fakebin "$home")
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .valid == true
+    and .counts.decisions_open == 1
+    and (.decisions_open[0].verb == "needs-captain-action")
+    and .state == "captain_decision"
+  ' >/dev/null || fail "needs-captain-action did not set the home summary captain state: $out"
+  pass "a live needs-captain-action sets the secondmate home summary to captain_decision"
+}
+
 test_secondmate_open_decision_survives_live_endpoint() {
   local home fakebin out
   home=$(make_home active-secondmate)
@@ -785,6 +857,8 @@ test_main_inventory_orphan_and_unstructured_disclosure
 test_normalized_roles_and_plural_blocker_readiness
 test_event_hints_follow_reconciled_current_state
 test_open_decision_survives_later_unrelated_event
+test_needs_captain_action_flows_into_open_decisions_without_new_fields
+test_needs_captain_action_sets_the_home_summary_captain_state
 test_secondmate_open_decision_survives_live_endpoint
 test_open_decision_transfers_to_captain_hold
 test_open_decision_clears_on_keyed_resolution

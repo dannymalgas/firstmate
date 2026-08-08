@@ -35,10 +35,11 @@
 #      checks" from "checks green, waiting on merge" (see nm_ci_checks_state) -
 #      a ci-step log-tail check overrides working -> done once checks read
 #      green, so a green PR is never silently read as still-validating.
-#   3. Reconcile the status log: if its last line says needs-decision/blocked but
-#      the run-step shows the run moved on, the log is deterministically stale and
-#      is flagged superseded. A genuinely parked run plus a needs-decision log
-#      agree, and are reported as parked.
+#   3. Reconcile the status log: if its last line says
+#      needs-decision/needs-captain-action/blocked but the run-step shows the run
+#      moved on, the log is deterministically stale and is flagged superseded. A
+#      genuinely parked run plus a needs-decision or needs-captain-action log agree,
+#      and are reported as parked.
 #   4. No run for this crew (pre-validation, or kind=scout): fall back to the
 #      recorded backend's pane busy state, then the status log's last line only
 #      when its verb maps to a recognized run-state. Decision-only events such as
@@ -120,18 +121,22 @@ log_last_line() {
 # a crew with no active run and an idle pane that declared a known external wait
 # reports `paused` distinctly, so a supervisor reading this sees a declared pause
 # and its reason rather than a wedge-suspect idle.
+# `needs-captain-action` maps to `parked` alongside `needs-decision`: both are a
+# crew waiting on the captain, so a crew that stopped on one must never read as
+# `unknown` (which downstream renders as "cannot tell / stopped responding").
 map_log_state() {  # <line>
   if status_is_paused "$1"; then
     echo paused
     return
   fi
   case "$(status_line_verb "$1")" in
-    working)        echo working ;;
-    needs-decision) echo parked ;;
-    blocked)        echo blocked ;;
-    done)           echo "done" ;;
-    failed)         echo failed ;;
-    *)              echo unknown ;;
+    working)              echo working ;;
+    needs-decision)       echo parked ;;
+    needs-captain-action) echo parked ;;
+    blocked)              echo blocked ;;
+    done)                 echo "done" ;;
+    failed)               echo failed ;;
+    *)                    echo unknown ;;
   esac
 }
 
@@ -515,7 +520,10 @@ if [ "$HAVE_RUN" = 1 ]; then
 
   # Reconcile the status log. A needs-decision/blocked log line that the run-step
   # has moved past (anything but a genuinely parked run) is deterministically
-  # stale: the gate resolved and the run resumed or finished.
+  # stale: that worker was BLOCKED on the gate, so a run that resumed or finished
+  # proves the gate cleared. needs-captain-action is deliberately absent: rule 7
+  # of bin/fm-brief.sh's scaffold permits that worker to keep working, so an active
+  # run proves nothing about whether the captain has acted.
   case "$LOG_VERB" in
     needs-decision|blocked)
       if [ "$RUN_STATE" != parked ]; then

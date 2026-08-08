@@ -389,6 +389,27 @@ test_stale_blocked_superseded() {
   pass "stale blocked over active run is superseded"
 }
 
+# needs-captain-action is NOT superseded by an active run. The supersede inference
+# is only sound for verbs that STOPPED the worker: a resumed run then proves the
+# gate cleared. Rule 7 of bin/fm-brief.sh's scaffold explicitly tells a worker to
+# keep working after signalling a captain action, so an active run is the expected
+# shape and proves nothing about whether the captain has acted - calling it stale
+# would read to a supervisor as "this captain action is handled" when it is not.
+test_captain_action_not_superseded_by_active_run() {
+  reset_fakes
+  local d; d=$(new_case captain-action-not-superseded)
+  make_repo_on_branch "$d/wt" fm/feat-ca-run
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-ca-run.meta" "window=fm:fm-feat-ca-run" "worktree=$d/wt" "kind=ship"
+  printf 'needs-captain-action [key=railway-env]: set RAILWAY_TOKEN in the Railway console\n' \
+    > "$d/state/feat-ca-run.status"
+  FM_FAKE_AXI_STATUS="$(run_running fm/feat-ca-run)"
+  local out; out=$(run_crew_state "$d" feat-ca-run)
+  assert_contains "$out" "state: working" "active run stays authoritative for the crew's own state"
+  assert_not_contains "$out" "superseded" "an active run must not mark a captain action stale"
+  pass "an active run does not supersede a needs-captain-action log line"
+}
+
 # (c) genuine parked run + needs-decision log AGREE -> parked, NOT superseded
 test_genuine_parked_not_superseded() {
   reset_fakes
@@ -956,6 +977,28 @@ test_no_run_idle_pane_uses_keyed_log() {
   pass "no run + idle pane parses keyed status syntax"
 }
 
+# needs-captain-action is a crew waiting on the captain, exactly like
+# needs-decision, so the verb map must report parked. Falling through to unknown
+# would render a legitimately parked crew as "cannot tell / stopped responding"
+# in every consumer of this state.
+test_no_run_idle_pane_needs_captain_action_is_parked() {
+  reset_fakes
+  local d; d=$(new_case captain-action-idle)
+  make_repo_on_branch "$d/wt" fm/feat-ca
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-ca.meta" "window=fm:fm-feat-ca" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'needs-captain-action [key=railway-env]: set RAILWAY_TOKEN in the Railway console\n' \
+    > "$d/state/feat-ca.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" feat-ca
+  local out; out=$(run_crew_state "$d" feat-ca)
+  assert_contains "$out" "state: parked" "needs-captain-action log -> parked"
+  assert_contains "$out" "source: status-log" "needs-captain-action -> status-log source"
+  assert_contains "$out" "set RAILWAY_TOKEN in the Railway console" "the captain-action detail is carried"
+  pass "no run + idle pane on needs-captain-action reports parked, not unknown"
+}
+
 # (g') no run + idle pane on a DECLARED external-wait pause -> state: paused, so a
 # supervisor reading the crew sees a distinct pause (and its reason) rather than a
 # wedge-suspect idle. This is the reader half the watcher/daemon build on.
@@ -1312,6 +1355,7 @@ test_missing_run_head_falls_back_to_current_state() {
 test_active_run_is_authoritative
 test_stale_needs_decision_superseded
 test_stale_blocked_superseded
+test_captain_action_not_superseded_by_active_run
 test_genuine_parked_not_superseded
 test_scalar_gate_parked_not_superseded
 test_gate_block_parked_not_superseded
@@ -1341,6 +1385,7 @@ test_no_run_herdr_idle_agent_status_outranked_by_record
 test_no_run_herdr_idle_agent_status_and_idle_record_stays_idle
 test_no_run_idle_pane_uses_log
 test_no_run_idle_pane_uses_keyed_log
+test_no_run_idle_pane_needs_captain_action_is_parked
 test_no_run_idle_pane_paused
 test_no_run_idle_pane_custom_paused_verb
 test_no_run_idle_secondmate_resolved_event_not_state

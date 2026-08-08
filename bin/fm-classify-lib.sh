@@ -46,7 +46,16 @@ FM_CREW_STATE_BIN="${FM_CREW_STATE_BIN:-$_FM_CLASSIFY_LIB_DIR/fm-crew-state.sh}"
 # verb-aware: a nonterminal working: or paused: line never becomes captain-relevant
 # merely because its prose contains one of those tokens (for example
 # "working: rebased onto merged #76").
-FM_CLASSIFY_CAPTAIN_RE_DEFAULT='done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged'
+#
+# needs-captain-action: <what to provide/click, and where the full steps live> declares
+# work only the captain can do by hand (a secret, a provider-console click, a grant of
+# access) - distinct from needs-decision: (a choice) and blocked: (a wedge). It opens and
+# closes a keyed decision exactly like needs-decision/blocked (see the opens/closes case
+# lists in _fm_decision_fold_line below); bin/fm-decision-hold.sh's `hold`/`attest`
+# subcommands give it the same durable, teardown-surviving queue item a captain decision
+# gets. bin/fm-brief.sh's scaffold owns the standing rule that requires the full ordered
+# steps live at a fixed, discoverable pointer.
+FM_CLASSIFY_CAPTAIN_RE_DEFAULT='done:|needs-decision:|needs-captain-action:|blocked:|failed:|PR ready|checks green|ready in branch|merged'
 
 # The deliberate-external-wait verb. A crew (or firstmate steering it) appends
 #   paused: <reason>
@@ -85,14 +94,15 @@ last_status_line() {
 }
 
 # 0 if the given (last) status line's leading verb is a real terminal captain verb
-# (done, needs-decision, blocked, failed). Free-text tokens alone never count here;
-# callers that need legacy free-text matching use status_is_captain_relevant.
+# (done, needs-decision, needs-captain-action, blocked, failed). Free-text tokens
+# alone never count here; callers that need legacy free-text matching use
+# status_is_captain_relevant.
 status_is_terminal_verb() {
   local line=$1 verb
   [ -n "$line" ] || return 1
   verb=$(status_line_verb "$line")
   case "$verb" in
-    done|needs-decision|blocked|failed) return 0 ;;
+    done|needs-decision|needs-captain-action|blocked|failed) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -114,7 +124,7 @@ status_is_captain_relevant() {
   esac
   if [ -z "${FM_CAPTAIN_RE+x}" ]; then
     case "$verb" in
-      done|needs-decision|blocked|failed) return 0 ;;
+      done|needs-decision|needs-captain-action|blocked|failed) return 0 ;;
     esac
   fi
   printf '%s' "$line" | grep -qiE "${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
@@ -150,10 +160,15 @@ status_is_paused_or_captain_held() {  # <status-line>
 # (last_status_line above) cannot represent "an earlier decision is still open
 # after a later, unrelated event": a subsequent done/paused/working line silently
 # masks a still-open needs-decision. status_open_decisions is the ONE authoritative
-# statement of the status-fold contract that fixes this - a needs-decision/blocked
-# line OPENS a keyed decision, and only an explicit resolution or a verified
-# captain-held backlog transfer referencing that key CLOSES it; a later unrelated
-# terminal line never clears an open captain decision.
+# statement of the status-fold contract that fixes this - a
+# needs-decision/needs-captain-action/blocked line OPENS a keyed decision, and only
+# an explicit resolution or a verified captain-held backlog transfer referencing
+# that key CLOSES it; a later unrelated terminal line never clears an open captain
+# decision. needs-captain-action and needs-decision open and close identically here;
+# they differ only in what kind of captain-gated queue item bin/fm-decision-hold.sh
+# creates and how it closes (hold/resolve for a decision, hold/attest for a hands-on
+# action - see that script's header) and in the standing scaffold rule
+# bin/fm-brief.sh writes for each (rules 6 and 7).
 # Who WRITES the closing line is owned elsewhere: the answering firstmate closes
 # at answer time through fm-send's --resolve-key (bin/fm-send.sh header), and a
 # worker self-closes only a blocker that cleared without an answer (bin/fm-brief.sh
@@ -261,7 +276,7 @@ _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb
   _fm_decision_key_transition_allowed "$key" "$(status_line_note "$line")" \
     || { printf '%s' "$open"; return 0; }
   case "$verb" in
-    needs-decision|blocked)
+    needs-decision|needs-captain-action|blocked)
       note=$(status_line_note "$line")
       open=$(_fm_decision_drop "$open" "$key")
       [ -n "$open" ] && open="${open}"$'\n'
@@ -524,9 +539,9 @@ EOF
 
 # Fold material routed-work phases in the same keyed event stream.
 # A working or declared-pause event opens or replaces one phase for its key.
-# A later done, failed, needs-decision, blocked, or resolved event carrying that
-# key closes the phase, because it has moved to a terminal or separately tracked
-# state.
+# A later done, failed, needs-decision, needs-captain-action, blocked, or resolved
+# event carrying that key closes the phase, because it has moved to a terminal or
+# separately tracked state.
 # A bare legacy event uses the default key, preserving one-phase behavior.
 # This fold is evidence about whether a parent event was explicitly superseded.
 # It is never authoritative current crew state, and consumers must not let an open
@@ -548,7 +563,7 @@ _fm_status_open_activities_stream() {
         [ -n "$open" ] && open="${open}"$'\n'
         open="${open}${key}"$'\t'"${verb}"$'\t'"${note}"$'\n'
         ;;
-      done|failed|needs-decision|blocked|"$resolve"|"$held")
+      done|failed|needs-decision|needs-captain-action|blocked|"$resolve"|"$held")
         open=$(_fm_decision_drop "$open" "$key")
         [ -n "$open" ] && open="${open}"$'\n'
         ;;

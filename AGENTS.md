@@ -432,7 +432,7 @@ When evidence uses an internal label, rewrite it before sending:
 - worktree, checkout, primary checkout, or local-main -> local copy, isolated copy, or local branch, only if the location matters.
 - teardown -> cleanup.
 - wake, watcher, heartbeat, stale, signal, or check -> notification, monitoring, waiting too long, or stopped responding.
-- hold, gate, ask-user, needs-decision, blocked, or paused -> the concrete decision, wait, approval, blocker, or external delay.
+- hold, gate, ask-user, needs-decision, needs-captain-action, blocked, or paused -> the concrete decision, hands-on job, wait, approval, blocker, or external delay.
 - done, failed, fix-review, checks-passed, cancelled, validation step, or pipeline state -> the concrete result, review finding, passing checks, failed check, or stopped validation.
 - brief -> instructions.
 - crewmate -> worker, only when naming the helper matters.
@@ -472,6 +472,9 @@ It tracks work items only, never agents; persistent secondmates never appear as 
 Work routed to a secondmate is recorded in that secondmate home's own backlog, not the main backlog.
 When a main-side thread such as a pending captain decision or relay reminder is worth durable tracking, file it as its own work item; use `tasks-axi hold <id> --reason "<reason>" --kind captain` for a captain-gated thread.
 Unresolved decisions discovered by investigations or visual reviews follow `decision-hold-lifecycle`, which owns their mandatory backlog lifecycle.
+A crew's `needs-captain-action` event is a signal, not a backlog write: the worker stays inside its worktree, and firstmate registers the durable captain-gated item itself with `bin/fm-decision-hold.sh hold <task-id> <slug> --close-with attest` in the home that owns the work, then immediately hands the live status copy over with `bin/fm-decision-hold.sh complete <task-id> <slug>` so the same Captain's Call item does not surface twice, and closes it with that script's `attest` once the captain has acted.
+Do that before tearing the task down; teardown refuses while a signalled action has no hold, because it deletes the status log that is the only other copy.
+`docs/decision-hold-lifecycle.md` owns the mechanism and `decision-hold-lifecycle` owns the policy.
 Update the backlog on every dispatch, completion, and decision for a work item.
 Re-evaluate queued work after every teardown and heartbeat, dispatching items only when dependencies and time gates have cleared.
 

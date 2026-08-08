@@ -354,6 +354,66 @@ test_no_mistakes_dod_wording() {
   pass "fm-brief.sh: no-mistakes DOD keeps its apostrophe prose, now parse-safe"
 }
 
+# Standing rule beside rule 6 (needs-decision): a worker declaring work only the
+# captain can do by hand must point at a fixed, discoverable place for the full
+# steps, distinct per delivery mode since not every mode produces a PR the worker
+# itself writes. Only direct-PR does: a no-mistakes worker appends done: and stops
+# before the pipeline runs, and the PR body is generated from --intent, so its
+# pointer must name the commit it does own - exactly like local-only.
+test_captain_action_rule_in_ship_and_scout_scaffolds() {
+  local home id brief id_mode_doc rest mode doc
+
+  home="$TMP_ROOT/captain-action-home"
+  mkdir -p "$home/data"
+
+  for id_mode_doc in "brief-action-nm:no-mistakes:your final commit message body" \
+    "brief-action-dp:direct-PR:this PR's body" \
+    "brief-action-lo:local-only:your final commit message body"; do
+    id=${id_mode_doc%%:*}
+    rest=${id_mode_doc#*:}
+    mode=${rest%%:*}
+    doc=${rest#*:}
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1 \
+      || fail "$id: --mode $mode should scaffold cleanly"
+    brief="$home/data/$id/brief.md"
+    assert_grep "needs-captain-action [key=<slug>]:" "$brief" \
+      "$id ($mode): missing the needs-captain-action rule"
+    assert_grep "States: working, needs-decision, needs-captain-action, blocked" "$brief" \
+      "$id ($mode): States line does not list needs-captain-action"
+    assert_grep "## Captain action\` heading" "$brief" \
+      "$id ($mode): missing the fixed-heading pointer requirement"
+    assert_grep "Put the full ordered steps in $doc" "$brief" \
+      "$id ($mode): captain-action rule did not point at $doc"
+    assert_grep "A project-side runbook may hold the steps too" "$brief" \
+      "$id ($mode): captain-action rule dropped the project-side-runbook allowance"
+    # Signal-only: rule 2's worktree boundary is load-bearing, so the rule must
+    # never hand the worker a backlog-mutating command. Firstmate owns the
+    # backlog and registers the durable captain hold on its own side.
+    assert_no_grep "fm-decision-hold.sh" "$brief" \
+      "$id ($mode): captain-action rule tells the worker to mutate the backlog from its worktree"
+    assert_grep "8. Never stop, restart, or update the shared \`no-mistakes\` daemon" "$brief" \
+      "$id ($mode): the no-mistakes daemon rule was not renumbered to 8 after inserting rule 7"
+  done
+
+  id="brief-action-scout"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --scout >/dev/null 2>&1 \
+    || fail "scout: should scaffold cleanly"
+  brief="$home/data/$id/brief.md"
+  assert_grep "needs-captain-action [key=<slug>]:" "$brief" "scout: missing the needs-captain-action rule"
+  assert_grep "States: working, needs-decision, needs-captain-action, blocked" "$brief" \
+    "scout: States line does not list needs-captain-action"
+  assert_grep "Put the full ordered steps in this report under a \`## Captain action\` heading" "$brief" \
+    "scout: captain-action rule did not point at this report"
+  # The scout brief still loads decision-hold-lifecycle from its Definition of
+  # done, so its only fm-decision-hold.sh mention must stay there, never in rule 7.
+  assert_no_grep "fm-decision-hold.sh hold" "$brief" \
+    "scout: captain-action rule tells the worker to mutate the backlog from its worktree"
+  assert_grep "8. Never stop, restart, or update the shared \`no-mistakes\` daemon" "$brief" \
+    "scout: the no-mistakes daemon rule was not renumbered to 8 after inserting rule 7"
+
+  pass "fm-brief.sh: ship and scout scaffolds carry the standing needs-captain-action rule, per-mode pointer included"
+}
+
 test_ship_project_memory_wording() {
   local home id brief
   home="$TMP_ROOT/project-memory-home"
@@ -655,8 +715,16 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
         ;;
     esac
     brief="$home/data/$id/brief.md"
-    assert_grep "States: working, needs-decision, blocked, awaiting, done, failed." "$brief" \
-      "$kind brief did not render the configured pause verb in its states list"
+    case "$kind" in
+      secondmate)
+        assert_grep "States: working, needs-decision, blocked, awaiting, done, failed." "$brief" \
+          "$kind brief did not render the configured pause verb in its states list"
+        ;;
+      *)
+        assert_grep "States: working, needs-decision, needs-captain-action, blocked, awaiting, done, failed." "$brief" \
+          "$kind brief did not render the configured pause verb in its states list"
+        ;;
+    esac
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
     assert_grep 'Use `awaiting: {why}`' "$brief" \
       "$kind brief did not instruct the configured pause status"
@@ -719,6 +787,7 @@ test_ship_mode_is_explicit_not_registry
 test_delivery_flags_are_refused_where_they_do_not_apply
 test_faster_paths_use_configured_authority_without_stacked_review
 test_no_mistakes_dod_wording
+test_captain_action_rule_in_ship_and_scout_scaffolds
 test_ship_project_memory_wording
 test_herdr_lab_contract_is_explicit_and_complete
 test_herdr_lab_contract_quotes_foreign_firstmate_path
