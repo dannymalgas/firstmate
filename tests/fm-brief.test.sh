@@ -758,6 +758,49 @@ test_scout_and_secondmate_load_decision_hold_policy() {
   pass "fm-brief.sh: investigation and visual-review completions load the shared decision policy"
 }
 
+# A worker has no other way to learn its task-private scratch directory exists
+# (bin/fm-spawn.sh only exports it into the pane shell), so the brief must name
+# the exact mechanism the worker's shell already carries - the literal env var,
+# not a hardcoded /tmp path that could drift from what spawn actually creates.
+test_scratch_directory_rule_in_all_scaffolds() {
+  local home id brief mode
+  home="$TMP_ROOT/scratch-rule-home"
+  mkdir -p "$home/data"
+
+  for mode in no-mistakes direct-PR local-only; do
+    id="brief-scratch-$mode"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1 \
+      || fail "ship --mode $mode should scaffold cleanly"
+    brief="$home/data/$id/brief.md"
+    # shellcheck disable=SC2016  # the literal, unexpanded env var is exactly what must render
+    assert_grep 'already exported into your shell as `$FM_TASK_TMP`' "$brief" \
+      "ship ($mode) brief missing the task-private scratch directory rule"
+    assert_grep "9. Any scratch file you need outside this worktree belongs in your task-private scratch directory," "$brief" \
+      "ship ($mode) brief did not add the scratch rule as rule 9, after the no-mistakes daemon rule"
+  done
+
+  id="brief-scratch-scout"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --scout >/dev/null 2>&1 \
+    || fail "scout should scaffold cleanly"
+  brief="$home/data/$id/brief.md"
+  # shellcheck disable=SC2016  # the literal, unexpanded env var is exactly what must render
+  assert_grep 'already exported into your shell as `$FM_TASK_TMP`' "$brief" \
+    "scout brief missing the task-private scratch directory rule"
+  assert_grep "9. Any scratch file you need outside this worktree belongs in your task-private scratch directory," "$brief" \
+    "scout brief did not add the scratch rule as rule 9, after the no-mistakes daemon rule"
+
+  id="brief-scratch-sm"
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='sample domain' \
+    "$ROOT/bin/fm-brief.sh" "$id" --secondmate --no-projects >/dev/null 2>&1 \
+    || fail "secondmate charter should scaffold cleanly"
+  brief="$home/data/$id/brief.md"
+  # shellcheck disable=SC2016  # the literal, unexpanded env var is exactly what must render
+  assert_grep 'exported into your shell as `$FM_TASK_TMP`' "$brief" \
+    "secondmate charter missing the task-private scratch directory mention"
+
+  pass "fm-brief.sh: every scaffold names the same FM_TASK_TMP mechanism as bin/fm-spawn.sh, not a hardcoded path"
+}
+
 # Scout and secondmate paths still scaffold well-formed briefs.
 test_scout_and_secondmate_scaffold() {
   local brief
@@ -798,4 +841,5 @@ test_secondmate_marked_request_reporting_contract
 test_secondmate_directory_paths_are_absolute_and_output_is_stable
 test_pause_verb_override_renders_all_brief_scaffolds
 test_scout_and_secondmate_load_decision_hold_policy
+test_scratch_directory_rule_in_all_scaffolds
 test_scout_and_secondmate_scaffold

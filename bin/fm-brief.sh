@@ -213,6 +213,7 @@ $PROJECT_CLONES_BODY
 
 # Operating model
 You are in an isolated firstmate home. The local \`AGENTS.md\` is your job description, and your local \`data/\`, \`state/\`, \`config/\`, and \`projects/\` dirs are yours to operate.
+Any scratch file you need yourself belongs in your own task-private scratch directory, exported into your shell as \`\$FM_TASK_TMP\` - never a bare shared \`/tmp\` path.
 $PROJECT_CLONES_NOTE
 Delegate project work to your own crewmates with the normal firstmate lifecycle: brief, spawn, status, watcher, steer, teardown, and recovery.
 Do not invent a second delegation system.
@@ -343,6 +344,9 @@ The report is the only thing that survives, so anything worth keeping must be in
 8. Never stop, restart, or update the shared \`no-mistakes\` daemon - it is one instance serving
    every lane/home, so restarting it kills other lanes' in-flight pipeline runs. On ANY no-mistakes
    daemon error, append \`blocked: {the daemon error}\` and stop; only firstmate manages the daemon.
+9. Any scratch file you need outside this worktree belongs in your task-private scratch directory,
+   already exported into your shell as \`\$FM_TASK_TMP\` - never a bare shared \`/tmp\` path, which a
+   concurrently running task's worker can collide with.
 
 # Definition of done
 Write your findings to \`$DATA/$ID/report.md\`.
@@ -474,6 +478,9 @@ $RULE1
 8. Never stop, restart, or update the shared \`no-mistakes\` daemon - it is one instance serving
    every lane/home, so restarting it kills other lanes' in-flight pipeline runs. On ANY no-mistakes
    daemon error, append \`blocked: {the daemon error}\` and stop; only firstmate manages the daemon.
+9. Any scratch file you need outside this worktree belongs in your task-private scratch directory,
+   already exported into your shell as \`\$FM_TASK_TMP\` - never a bare shared \`/tmp\` path, which a
+   concurrently running task's worker can collide with.
 
 # Project memory
 If \`AGENTS.md\` or \`CLAUDE.md\` already exists, or if this task produced durable project-intrinsic knowledge, run \`$FM_ROOT/bin/fm-ensure-agents-md.sh .\` in the worktree.

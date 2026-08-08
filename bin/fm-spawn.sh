@@ -1873,6 +1873,9 @@ fi
 # Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
 # later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
 # targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
+# The root itself is also exported whole as FM_TASK_TMP (see the pre-launch export
+# below) so the worker has one place for any OTHER scratch file, instead of
+# inventing a bare /tmp path that a concurrent task's worker can collide with.
 TASK_TMP="/tmp/fm-$ID"
 mkdir -p "$TASK_TMP/gotmp"
 
@@ -2271,6 +2274,13 @@ if [ "$KIND" = secondmate ]; then
   # injected carrier and this on/off snapshot are guaranteed to agree.
   LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE FM_SUPERVISION_MODEL=$supervision_model $LAUNCH"
 fi
+# Export FM_TASK_TMP too, so the agent's shell (and the brief, which names this
+# same variable) knows about its own scratch root without inventing a bare /tmp
+# path a concurrent task's worker could collide with. Deliberately not TMPDIR:
+# the same targeted-vs-broad reasoning above (task-tmp-root comment) applies -
+# TMPDIR would redirect every program's temp, not just the one the worker means
+# to scratch into.
+spawn_send_text_line "$T" "export FM_TASK_TMP=$TASK_TMP"
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
