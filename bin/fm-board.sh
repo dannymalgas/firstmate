@@ -3,10 +3,12 @@
 #
 # Started on demand, in the style of firstmate's other scripts (docs/enhancements/
 # 01-fleet-status-board-spec.md section 6.5). It keeps running independently of
-# any firstmate session - it only reads files through bin/fm-fleet-snapshot.sh -
-# so closing this terminal does not stop it; stop it yourself (Ctrl-C, or kill
-# the printed PID) when you are done. Session start never mentions it and never
-# starts it for you.
+# any firstmate session - closing this terminal does not stop it, because
+# bin/fm-board.mjs explicitly handles what a closing terminal does to the
+# process it started; nothing about it comes for free, not even under nohup,
+# and that file's header owns the mechanism. Stop it yourself (Ctrl-C, or kill
+# the printed PID) when you are done. Session start never mentions it and
+# never starts it for you.
 #
 # All logic lives in the single node script bin/fm-board.mjs (node standard
 # library only - no package.json, no npm install). This wrapper only resolves

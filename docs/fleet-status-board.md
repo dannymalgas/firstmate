@@ -33,8 +33,8 @@ If none is left, the board says plainly that it cannot be closed from here, and 
 The exception to all of the above is a hands-on job that firstmate has not finished turning into an answerable card yet - see "being recorded" under Needs you below.
 That step is firstmate's own live conversation's to do, so a brand-new hands-on job is the one thing on the board that does wait on a running session.
 
-**If you close the terminal window you started it from, the board stops.**
-Start it again next time with the same command, or leave that terminal window open (minimized is fine) if you want it to keep running in the background.
+**Closing the terminal window you started it from does not stop the board** - it keeps running and stays reachable at the same link, so you do not have to leave that window open.
+Stopping it is something you do deliberately: Ctrl-C in that terminal while it is still open, or kill the `fm-board.mjs` process afterwards.
 Running the command again while a board is already up just tells you so, rather than starting a second copy.
 
 ## The board and the conversation, together

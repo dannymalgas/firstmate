@@ -20,7 +20,12 @@ command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit
 BOARD_SH="$ROOT/bin/fm-board.sh"
 TMP_ROOT=$(fm_test_tmproot fm-board)
 BOARD_PID=
-trap 'if [ -n "$BOARD_PID" ]; then kill "$BOARD_PID" 2>/dev/null || true; wait "$BOARD_PID" 2>/dev/null || true; fi; fm_test_cleanup || true' EXIT
+# The pty test's board is deliberately NOT a child of this shell (it is its own
+# session leader, orphaned when its harness exits), so it can only be killed by
+# pid, never waited on. It is tracked separately so a mid-test failure still
+# reaps it.
+SEVERED_PID=
+trap 'if [ -n "$BOARD_PID" ]; then kill "$BOARD_PID" 2>/dev/null || true; wait "$BOARD_PID" 2>/dev/null || true; fi; if [ -n "$SEVERED_PID" ]; then kill "$SEVERED_PID" 2>/dev/null || true; fi; fm_test_cleanup || true' EXIT
 
 # A stub tmux: an idle-looking empty pane for busy/current-state reads, and
 # literal send-keys text logged for inspection - the same shape
@@ -133,6 +138,133 @@ test_auth_gates_reading() {
   code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/board?token=$TOKEN")
   [ "$code" = 200 ] || fail "GET /api/board with the real token must be 200, got $code"
   pass "nothing gets in without the login secret"
+}
+
+# Pins one half of what a closing terminal does: the SIGHUP disposition. Node
+# resets SIGHUP to its default on startup unless something registers a
+# listener, and this sends the real signal to the real process to prove it
+# does not. The other half - the stdio the same event severs - cannot be
+# reached this way (the board here writes to redirected files, not a pty), and
+# is covered by test_survives_its_terminal_being_severed below.
+test_survives_sighup() {
+  kill -HUP "$BOARD_PID" 2>/dev/null || fail "could not deliver SIGHUP to the board process"
+  sleep 0.3
+  kill -0 "$BOARD_PID" 2>/dev/null \
+    || fail "the board must not die from SIGHUP - closing its controlling terminal must not stop it"
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/board?token=$TOKEN")
+  [ "$code" = 200 ] || fail "the board must keep serving after SIGHUP, got $code"
+  pass "the board survives SIGHUP (closing its controlling terminal does not stop it)"
+}
+
+# The other half, and the only one that needs a real terminal: a closing
+# window also invalidates every fd the process writes through, so the next
+# write to stdout/stderr fails with EIO and, unhandled, takes the board down
+# at some arbitrary later moment - looking alive right up until a captain
+# tries to load the page. No `kill -HUP` can produce that; only a pty whose
+# master is gone can, so this opens one, makes the board its session leader
+# with the pty on fds 0/1/2, closes the master (exactly what a closed window
+# does), then drives a write to the now-dead stderr through the board's own
+# HTTP surface - a failing answer logs there - before asking over real HTTP
+# whether the board is still serving.
+write_pty_severance_harness() {  # <path>
+  cat > "$1" <<'PY'
+import os, pty, socket, sys, time
+
+board_sh, port, home, fakebin = sys.argv[1:5]
+port = int(port)
+
+master, slave = pty.openpty()
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    os.close(master)
+    try:
+        import fcntl, termios
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    except Exception:
+        pass
+    os.dup2(slave, 0)
+    os.dup2(slave, 1)
+    os.dup2(slave, 2)
+    if slave > 2:
+        os.close(slave)
+    env = dict(os.environ)
+    env["FM_HOME"] = home
+    env["FM_BOARD_PORT"] = str(port)
+    env["FM_BOARD_BIND"] = "127.0.0.1"
+    env["PATH"] = fakebin + os.pathsep + env.get("PATH", "")
+    os.execvpe("bash", ["bash", board_sh], env)
+    os._exit(127)
+
+os.close(slave)
+
+
+def listening():
+    s = socket.socket()
+    s.settimeout(0.2)
+    try:
+        s.connect(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+up = False
+for _ in range(200):
+    if listening():
+        up = True
+        break
+    time.sleep(0.1)
+
+if not up:
+    os.close(master)
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+    sys.stderr.write("the board never started listening on the pty\n")
+    sys.exit(1)
+
+# Closing the last master fd is the severance itself: the session leader gets
+# SIGHUP and every fd still pointing at the slave starts failing with EIO.
+os.close(master)
+print(pid)
+PY
+}
+
+test_survives_its_terminal_being_severed() {
+  command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found"; return 0; }
+
+  local home="$TMP_ROOT/severed-home" harness="$TMP_ROOT/sever-terminal.py"
+  local port=$((30000 + ($$ % 10000)))
+  mkdir -p "$home/state"
+  write_pty_severance_harness "$harness"
+
+  SEVERED_PID=$(python3 "$harness" "$BOARD_SH" "$port" "$home" "$FAKEBIN") \
+    || fail "could not start the board on a real pty and sever its terminal"
+  [ -n "$SEVERED_PID" ] || fail "the pty harness did not report the board's pid"
+
+  local base="http://127.0.0.1:$port" token code
+  token=$(cat "$home/state/board-secret" 2>/dev/null) \
+    || fail "the board on the pty never wrote state/board-secret"
+  [ -n "$token" ] || fail "the pty board's secret was empty"
+
+  # A send to work that does not exist fails, and a failed guarded write is
+  # logged to the board's process log - i.e. to the stderr the severance just
+  # invalidated. This is the write that used to be fatal.
+  curl -s -o /dev/null -m 20 -X POST -H 'Content-Type: application/json' \
+    -d '{"taskId":"no-such-work","key":"nope","text":"anything"}' \
+    "$base/api/answer?token=$token" || true
+
+  kill -0 "$SEVERED_PID" 2>/dev/null \
+    || fail "the board died writing to the terminal that was closed under it"
+  code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$base/api/board?token=$token")
+  [ "$code" = 200 ] || fail "the board must keep serving after its terminal is severed, got ${code:-no response}"
+
+  kill "$SEVERED_PID" 2>/dev/null || true
+  SEVERED_PID=
+  pass "the board keeps serving after its real controlling terminal is severed"
 }
 
 test_project_rows_include_dormant_and_intent() {
@@ -566,6 +698,8 @@ test_a_held_decision_renders_once_not_twice() {
 }
 
 test_auth_gates_reading
+test_survives_sighup
+test_survives_its_terminal_being_severed
 test_project_rows_include_dormant_and_intent
 test_typed_answer_survives_the_page_refresh
 test_question_answer_path_closes_the_real_record
