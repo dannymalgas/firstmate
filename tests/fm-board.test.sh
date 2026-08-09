@@ -135,6 +135,22 @@ test_auth_gates_reading() {
   pass "nothing gets in without the login secret"
 }
 
+# A real terminal closing delivers exactly this signal to the foreground
+# process - a pty session ending is not a distinct code path from SIGHUP
+# itself, so sending it straight to the real process is a genuine test of the
+# defect (Node resets SIGHUP to its default disposition on startup unless
+# something registers a listener), not a simulation of one.
+test_survives_sighup() {
+  kill -HUP "$BOARD_PID" 2>/dev/null || fail "could not deliver SIGHUP to the board process"
+  sleep 0.3
+  kill -0 "$BOARD_PID" 2>/dev/null \
+    || fail "the board must not die from SIGHUP - closing its controlling terminal must not stop it"
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/board?token=$TOKEN")
+  [ "$code" = 200 ] || fail "the board must keep serving after SIGHUP, got $code"
+  pass "the board survives SIGHUP (closing its controlling terminal does not stop it)"
+}
+
 test_project_rows_include_dormant_and_intent() {
   local out
   out=$(wait_for_board '.projects | length == 2') \
@@ -566,6 +582,7 @@ test_a_held_decision_renders_once_not_twice() {
 }
 
 test_auth_gates_reading
+test_survives_sighup
 test_project_rows_include_dormant_and_intent
 test_typed_answer_survives_the_page_refresh
 test_question_answer_path_closes_the_real_record

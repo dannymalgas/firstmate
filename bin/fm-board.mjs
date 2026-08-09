@@ -903,6 +903,13 @@ server.listen(PORT, BIND, () => {
 
 process.on('SIGINT', () => { server.close(() => process.exit(0)); });
 process.on('SIGTERM', () => { server.close(() => process.exit(0)); });
+// Registering ANY listener is what matters here, not what it does: with none,
+// Node resets SIGHUP to its default disposition on startup and the process
+// dies the instant its controlling terminal goes away (closing the window,
+// not just Ctrl-C) - confirmed to happen even under `nohup`, because Node's
+// own startup resets the disposition regardless of what the launching shell
+// inherited. A deliberate stop still goes through SIGINT/SIGTERM above.
+process.on('SIGHUP', () => {});
 
 // ---------------------------------------------------------------------------
 // The page. Inline CSS/JS, phone-first, theme-aware. Everything the page
