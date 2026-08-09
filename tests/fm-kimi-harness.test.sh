@@ -179,11 +179,19 @@ EOF
 test_kimi_launch_then_send_is_verified() {
   local id rec out rc launch pointer brief_real meta task_tmp
   id="kimi-success-z1-$$"
-  task_tmp="/tmp/fm-$id"
-  KIMI_RUNTIME_TASK_TMP=$task_tmp
-  rm -rf "$task_tmp"
   rec=$(make_spawn_case success "$id")
   read_spawn_record "$rec"
+  # run_spawn passes FM_ROOT_OVERRIDE='' (so spawn resolves FM_ROOT to the repo)
+  # with FM_HOME="$HOME_DIR" - the exact pair the home tag is derived from.
+  task_tmp=$(fm_test_task_tmp "$id" "$ROOT" "$HOME_DIR")
+  KIMI_RUNTIME_TASK_TMP=$task_tmp
+  rm -rf "$task_tmp"
+  # Stand in for a recovery respawn's leftovers: the duplicate-launch guard lets a
+  # dead endpoint respawn under the SAME id, so a stale artifact here must not
+  # survive into the new worker's scratch, which would let it read the previous
+  # attempt's verification output as its own.
+  mkdir -p "$task_tmp/gotmp"
+  printf 'previous attempt\n' > "$task_tmp/changed-run.log"
   out=$(FM_FAKE_KIMI_SWALLOW_FIRST=yes run_spawn \
     "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
     --model kimi-code/k3 --effort high)
@@ -206,9 +214,18 @@ test_kimi_launch_then_send_is_verified() {
   assert_grep 'model=kimi-code/k3' "$meta" "kimi meta lost the requested model"
   assert_grep 'effort=high' "$meta" "kimi meta did not retain the unsupported effort axis"
   assert_grep "tasktmp=$task_tmp" "$meta" "kimi meta did not record its task temp root"
+  # /tmp is machine-global, so the id alone cannot make the root task-private: the
+  # recorded path must carry the home tag that keeps two homes' same-id tasks apart.
+  [ "$task_tmp" != "/tmp/fm-$id" ] \
+    || fail "the per-task temp root is still keyed only by task id, not home-scoped"
+  assert_absent "/tmp/fm-$id" "kimi spawn used the un-home-scoped bare /tmp/fm-<id> root"
+  assert_absent "$task_tmp/changed-run.log" \
+    "kimi spawn inherited a previous attempt's scratch instead of clearing the temp root"
   assert_present "$task_tmp/gotmp" "kimi spawn did not create its Go temp directory"
   assert_grep "export GOTMPDIR=$task_tmp/gotmp" "$CASE_DIR/tmux-calls.log" \
     "kimi spawn did not export its Go temp directory into the pane"
+  assert_grep "export FM_TASK_TMP=$task_tmp" "$CASE_DIR/tmux-calls.log" \
+    "kimi spawn did not export its task-private scratch root into the pane"
   assert_grep 'BEGIN FIRSTMATE KIMI TURN-END HOOK' "$HOME_DIR/.kimi-code/config.toml" \
     "kimi spawn did not install its guarded global hook region"
   assert_grep 'token=' "$WT_DIR/.fm-kimi-turnend" "kimi spawn did not write its token pointer"

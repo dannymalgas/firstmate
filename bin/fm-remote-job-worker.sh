@@ -28,7 +28,10 @@
 # FM_REMOTE_JOB_SUPERVISOR_MAX_RESTARTS consecutive failures, since a restart
 # loop that never stays up only burns CPU and grows its log without bound. A
 # child that stays up for FM_REMOTE_JOB_SUPERVISOR_HEALTHY_SECONDS clears that
-# count. fm-on's ensure path restarts a worker that gave up.
+# count. fm-on's ensure path restarts a worker that gave up. A signalled worker
+# that cannot mark its own ownership stops rather than keep serving whenever the
+# lock behind that ownership is itself gone, so a worker whose state root was
+# removed under it is still stoppable instead of deaf to every TERM.
 set -u
 
 # A non-numeric override falls back to the default rather than crashing the
@@ -294,9 +297,23 @@ worker_stop_active_execution() {
 worker_shutdown() {
   trap - HUP INT TERM
   worker_publish_quarantine || {
-    worker_error "cannot guard worker ownership for shutdown"
-    trap worker_shutdown HUP INT TERM
-    return 0
+    # Keeping this worker serving through the signal is only right while there
+    # is still ownership to guard: a transient write failure against a lock
+    # directory that exists. A lock directory that is GONE - its state root
+    # removed under a running worker - can never accept the marker, so
+    # re-arming there makes this worker deaf to every later TERM as well, while
+    # fm_remote_job_prepare_state quietly recreates the state root whose
+    # absence was the only other thing that would have stopped it. That is
+    # precisely the unstoppable worker at ppid 1 this file exists to prevent.
+    # Stop instead, non-zero so a supervisor reads it as the abnormal exit it
+    # is and restarts from a clean lock rather than concluding a clean stop.
+    if [ "$WORKER_LOCK_HELD" -eq 1 ] && [ -d "$WORKER_LOCK" ] && [ ! -L "$WORKER_LOCK" ]; then
+      worker_error "cannot guard worker ownership for shutdown"
+      trap worker_shutdown HUP INT TERM
+      return 0
+    fi
+    worker_error "worker ownership is gone; stopping this worker on signal"
+    exit 1
   }
   worker_stop_active_execution || {
     worker_error "could not stop the active command tree"

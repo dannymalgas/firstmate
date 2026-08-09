@@ -225,6 +225,32 @@ fm_git_worktree() {
   git -C "$repo" worktree add --quiet -b "$branch" "$worktree"
 }
 
+# --- per-task temp root ------------------------------------------------------
+
+# fm_test_task_tmp <id> [fm_root] [fm_home]: the per-task temp root
+# bin/fm-spawn.sh derives for <id> - /tmp/fm-<hometag>-<id>. Derived through the
+# same bin/fm-backend-hometag-lib.sh entry point spawn itself calls, so a test
+# never hardcodes a path that could silently drift from the script. Defaults suit
+# the common case of a spawn under FM_ROOT_OVERRIDE="$ROOT".
+fm_test_task_tmp() {
+  local id=$1 root=${2:-$ROOT} home=${3:-} tag
+  tag=$(FM_ROOT="$root" FM_HOME="${home:-$root}" bash -c \
+    '. "$1"; fm_backend_hometag' _ "$ROOT/bin/fm-backend-hometag-lib.sh") || return 1
+  printf '%s\n' "/tmp/fm-$tag-$id"
+}
+
+# fm_test_rm_task_tmp <id>: remove every per-task temp root a test's spawns left
+# behind for <id>. Matches on the id alone because the home tag varies with each
+# case's FM_ROOT, which a shared cleanup path does not know; test ids are fixture
+# strings, so this never reaches a real task's root.
+fm_test_rm_task_tmp() {
+  local id=$1 d
+  for d in /tmp/fm-*-"$id"; do
+    [ -d "$d" ] && rm -rf "$d"
+  done
+  return 0
+}
+
 # --- state/<id>.meta writers ------------------------------------------------
 
 # fm_write_meta <file> <key=val> ...: write the given key=val lines to a meta

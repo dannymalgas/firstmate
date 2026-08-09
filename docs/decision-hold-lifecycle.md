@@ -5,7 +5,7 @@ This document records the deterministic mechanism, structured surfaces, and priv
 
 The same `hold` identity and lifecycle also carry a captain hands-on action - a worker declaring `needs-captain-action:` (owned by `bin/fm-classify-lib.sh`, see its header comment for the status-verb contract and `bin/fm-brief.sh`'s scaffold rule 7 for the standing per-task instruction) - through to a durable, teardown-surviving queue item, exactly like a captain decision.
 It diverges from a decision only at close: `resolve` records a written decision, `attest` records a done-attestation instead.
-The worker never runs `hold` itself: `bin/fm-brief.sh`'s scaffold rule 7 is signal-only, because a crewmate's brief forbids writes outside its own worktree apart from its report and status file.
+The worker never runs `hold` itself: `bin/fm-brief.sh`'s scaffold rule 7 is signal-only, because a crewmate's brief forbids writes outside its own worktree apart from its report, its status file, and its own task-private `$FM_TASK_TMP` scratch directory - none of which is a durable backlog surface.
 Firstmate owns the backlog and registers the hold on its own side of that boundary when it reads the crew's `needs-captain-action` event, exactly as it already acts on `needs-decision` - see `AGENTS.md` section 10.
 That ownership split is what makes the item durable: the status file is deleted at teardown and a PR body scrolls away, so only the backlog item survives.
 Registration alone is half the handoff: `complete` with the same key writes the `captain-held [key=...]` transfer line that retires the live status copy, so firstmate runs it right after `hold` rather than leaving the same Captain's Call item surfacing from both places.

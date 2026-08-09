@@ -213,6 +213,7 @@ $PROJECT_CLONES_BODY
 
 # Operating model
 You are in an isolated firstmate home. The local \`AGENTS.md\` is your job description, and your local \`data/\`, \`state/\`, \`config/\`, and \`projects/\` dirs are yours to operate.
+Any scratch file you need yourself belongs in your own task-private scratch directory, exported into your shell as \`\$FM_TASK_TMP\` - never a bare shared \`/tmp\` path.
 $PROJECT_CLONES_NOTE
 Delegate project work to your own crewmates with the normal firstmate lifecycle: brief, spawn, status, watcher, steer, teardown, and recovery.
 Do not invent a second delegation system.
@@ -315,7 +316,7 @@ The report is the only thing that survives, so anything worth keeping must be in
 
 # Rules
 1. Never push to any remote and never open a PR.
-2. Stay inside this worktree; the only files you may write outside it are the report and the status file below.
+2. Stay inside this worktree; the only files you may write outside it are the report, the status file below, and scratch files under your own \`\$FM_TASK_TMP\` (rule 9).
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
 4. Report status by appending one line:
    \`echo "{state}: {one short line}" >> $STATUS_FILE\`
@@ -343,6 +344,9 @@ The report is the only thing that survives, so anything worth keeping must be in
 8. Never stop, restart, or update the shared \`no-mistakes\` daemon - it is one instance serving
    every lane/home, so restarting it kills other lanes' in-flight pipeline runs. On ANY no-mistakes
    daemon error, append \`blocked: {the daemon error}\` and stop; only firstmate manages the daemon.
+9. Any scratch file you need outside this worktree belongs in your task-private scratch directory,
+   already exported into your shell as \`\$FM_TASK_TMP\` - never a bare shared \`/tmp\` path, which a
+   concurrently running task's worker can collide with.
 
 # Definition of done
 Write your findings to \`$DATA/$ID/report.md\`.
@@ -443,7 +447,7 @@ If the top-level path is the primary checkout or not the worktree you were launc
 
 # Rules
 $RULE1
-2. Stay inside this worktree; modify nothing outside it.
+2. Stay inside this worktree; the only files you may write outside it are the status file below and scratch files under your own \`\$FM_TASK_TMP\` (rule 9).
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
 4. Report status by appending one line:
    \`echo "{state}: {one short line}" >> $STATUS_FILE\`
@@ -474,6 +478,9 @@ $RULE1
 8. Never stop, restart, or update the shared \`no-mistakes\` daemon - it is one instance serving
    every lane/home, so restarting it kills other lanes' in-flight pipeline runs. On ANY no-mistakes
    daemon error, append \`blocked: {the daemon error}\` and stop; only firstmate manages the daemon.
+9. Any scratch file you need outside this worktree belongs in your task-private scratch directory,
+   already exported into your shell as \`\$FM_TASK_TMP\` - never a bare shared \`/tmp\` path, which a
+   concurrently running task's worker can collide with.
 
 # Project memory
 If \`AGENTS.md\` or \`CLAUDE.md\` already exists, or if this task produced durable project-intrinsic knowledge, run \`$FM_ROOT/bin/fm-ensure-agents-md.sh .\` in the worktree.
