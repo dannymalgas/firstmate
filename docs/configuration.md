@@ -588,6 +588,10 @@ FM_SEND_RETRIES=3       # fm-send Enter-retry attempts after typing the line onc
 FM_SEND_SLEEP=0.4       # seconds between fm-send submit checks
 FM_SEND_SETTLE=1        # seconds fm-send waits after a successful text submit; 0 disables
 FM_PENDING_REPLY_GRACE_SECS=120   # seconds after marked-request delivery before a completed turn without a correlated parent report is eligible for its one recovery repost
+# fleet status board (bin/fm-board.sh / bin/fm-board.mjs); see docs/fleet-status-board.md
+FM_BOARD_PORT=4756       # port the board listens on; --port overrides it, and a value outside 1-65535 is a startup error
+FM_BOARD_BIND=127.0.0.1  # address the board binds; --bind overrides it, and loopback-only until you choose to expose it further
+FM_BOARD_DEBOUNCE_MS=1500   # milliseconds the board waits after a watched file changes before re-running the fleet snapshot
 # sub-supervisor (bin/fm-supervise-daemon.sh); presence-gated via /afk
 FM_SUPERVISOR_BACKEND=             # optional supervisor pane backend override; tmux/herdr only, otherwise detects $TMUX_PANE then HERDR_ENV/HERDR_PANE_ID before tmux fallback
 FM_SUPERVISOR_TARGET=              # optional supervisor pane target override; tmux target or herdr <session>:<pane-id>, otherwise auto-detected
