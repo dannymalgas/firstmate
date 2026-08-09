@@ -205,6 +205,8 @@ The board reports the command's actual result: *sending…* until it returns, th
 
 Started on demand by its own command, in the style of firstmate's other scripts. It **keeps running independently of any firstmate session** — it only reads files. Session start says nothing about it; there is no new tool to verify, and routine confirmations stay silent.
 
+*Departure:* only reading files is not what makes it outlive the terminal it was started from — that took explicit handling in [`bin/fm-board.mjs`](../../bin/fm-board.mjs), whose header owns the mechanism.
+
 ### 6.6 Login
 
 The start command prints a URL carrying a **secret**. Opened once on the phone, remembered thereafter. Nothing gets in without it — **reading or answering**.

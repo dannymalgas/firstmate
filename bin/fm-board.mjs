@@ -7,6 +7,11 @@
 // argument parsing, FM_HOME resolution, and usage text; this file assumes a
 // resolved FM_HOME and starts serving.
 //
+// Surviving the terminal it was started from is this file's job, not the
+// wrapper's: closing that window both delivers SIGHUP and severs the fds this
+// process writes through, and Node's defaults turn either one into a dead
+// board. The lifecycle block beside server.listen() below owns both halves.
+//
 // This is a READER, not new plumbing: every fact on the board comes from
 // bin/fm-fleet-snapshot.sh --json (schema fm-fleet-snapshot.v1). This file
 // never reads a raw file under state/ or data/ itself - not even the
@@ -910,6 +915,16 @@ process.on('SIGTERM', () => { server.close(() => process.exit(0)); });
 // own startup resets the disposition regardless of what the launching shell
 // inherited. A deliberate stop still goes through SIGINT/SIGTERM above.
 process.on('SIGHUP', () => {});
+// The same event that delivers that SIGHUP also severs fd 1/2: every later
+// write to the dead terminal fails with EIO, and an unhandled stream 'error'
+// takes the process down (the first failing snapshot or guarded write is
+// enough - logOperator writes to stderr). That is WORSE than the original
+// bug, because a process killed at some arbitrary later moment - or left
+// frozen with a stalled event loop - still looks alive to every check the
+// captain would make. Ignoring the write keeps the board serving; the
+// operator log is a nice-to-have once nothing is reading it anyway.
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
 
 // ---------------------------------------------------------------------------
 // The page. Inline CSS/JS, phone-first, theme-aware. Everything the page
