@@ -190,7 +190,7 @@ family_for_basename() {
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
-    fm-tmux-agent-liveness.test.sh|\
+    fm-tmux-agent-liveness.test.sh|fm-board.test.sh|\
     fm-herdr-session-cleanup.test.sh|fm-send-resolve-key.test.sh|fm-send-strict.test.sh|fm-spawn-batch.test.sh|\
     fm-spawn-dispatch-profile.test.sh|\
     fm-trace-context-spawn.test.sh|fm-spawn-worktree-settle.test.sh|\
@@ -936,6 +936,22 @@ families_for_changed_path() {
       printf '%s\n' pure-contract-unit
       ;;
     bin/fm-bearings-snapshot.sh|bin/fm-fleet-snapshot.sh|bin/fm-fleet-view.sh)
+      printf '%s\n' snapshot-bearings
+      ;;
+    bin/fm-board.sh|bin/fm-board.mjs)
+      # The fleet status board reads bin/fm-fleet-snapshot.sh's contract
+      # (snapshot-bearings) and writes only through bin/fm-send.sh and
+      # bin/fm-decision-hold.sh, driven over real tmux-stubbed HTTP exactly
+      # like the send/decision-hold backend-dispatch tests.
+      printf '%s\n' snapshot-bearings
+      printf '%s\n' backend-dispatch
+      ;;
+    bin/fm-project-registry-lib.sh)
+      # Shared data/projects.md registry grammar: bin/fm-project-mode.sh's
+      # single-project lookup (pure-contract-unit) and
+      # bin/fm-fleet-snapshot.sh's full project_registry dump
+      # (snapshot-bearings).
+      printf '%s\n' pure-contract-unit
       printf '%s\n' snapshot-bearings
       ;;
     bin/fm-install-herdr.sh|bin/fm-install-treehouse.sh|bin/fm-herdr-ci-cleanup.sh)

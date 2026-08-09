@@ -27,6 +27,8 @@ cat > "$DATA/projects.md" <<'EOF'
 - bracket-project [direct-PR +yolo] - a project with mode, yolo, and an intent line beneath it (added 2026-01-01)
   intent: once shipped, the captain can present the drill game
 - after-intent [local-only] - registered right after another project's intent line (added 2026-01-01)
+- wide-space  [local-only +yolo] - two spaces between the dash and the name (added 2026-01-01)
+ - indented-entry [direct-PR] - an entry line the captain indented by hand (added 2026-01-01)
 EOF
 
 run_mode() {
@@ -44,6 +46,35 @@ pass "project entry with an indented intent line beneath it still resolves mode 
 out=$(run_mode after-intent 2>/dev/null) || fail "after-intent: fm-project-mode.sh exited non-zero"
 [ "$out" = "local-only off" ] || fail "after-intent (registered right after an intent line): expected 'local-only off', got '$out'"
 pass "a project entry registered right after another project's intent line is unaffected"
+
+# data/projects.md is hand-edited, so spacing is not part of the grammar: the
+# mode bracket is the first TOKEN after the name, never a fixed byte offset
+# into the line. A double space or a hand-indented entry that silently
+# resolved to the no-mistakes/off default would drop a local-only project's
+# no-remote posture and its standing merge authority without any warning.
+out=$(run_mode wide-space 2>/dev/null) || fail "wide-space: fm-project-mode.sh exited non-zero"
+[ "$out" = "local-only on" ] || fail "wide-space (two spaces after the dash): expected 'local-only on', got '$out'"
+pass "an entry with extra spacing after the dash resolves mode and yolo correctly"
+
+out=$(run_mode indented-entry 2>/dev/null) || fail "indented-entry: fm-project-mode.sh exited non-zero"
+[ "$out" = "direct-PR off" ] || fail "indented-entry (leading whitespace on the entry line): expected 'direct-PR off', got '$out'"
+pass "a hand-indented entry line resolves mode and yolo correctly"
+
+# The same grammar feeds bin/fm-fleet-snapshot.sh's project_registry dump, so
+# the irregular-spacing entries must also yield a clean description rather
+# than swallowing the unparsed mode bracket into it.
+# shellcheck source=bin/fm-project-registry-lib.sh
+. "$ROOT/bin/fm-project-registry-lib.sh"
+dump=$(fm_project_registry_dump "$DATA/projects.md" | tr '\037' '|')
+case "$dump" in
+  *"wide-space|local-only|on|two spaces between the dash and the name|"*) : ;;
+  *) fail "the shared registry dump mis-parsed the loosely spaced entry: $dump" ;;
+esac
+case "$dump" in
+  *"indented-entry|direct-PR|off|an entry line the captain indented by hand|"*) : ;;
+  *) fail "the shared registry dump mis-parsed the indented entry: $dump" ;;
+esac
+pass "the shared registry dump parses irregular spacing identically to the single-project lookup"
 
 err=$(run_mode 'intent:' 2>&1 >/dev/null) || true
 case "$err" in
