@@ -22,10 +22,16 @@ Add `--bind 0.0.0.0` to make it listen beyond just that machine, and the printed
 Do that only on a network you trust: the board speaks plain unencrypted HTTP with that credential sitting in the link, so on a shared or untrusted network the credential and everything the board shows you - project names, decision text, PR links - cross the wire in the clear, and anyone who picks that link up gets exactly the same read-and-answer access you have.
 A tunnel that reaches it from anywhere is not something firstmate sets up for you yet.
 
-**You do not need a conversation open with firstmate for the board to work.**
+**You do not need a conversation open with firstmate to read the board, or to answer anything already sitting on it as an answerable card.**
 It reads the same durable records firstmate itself reads, straight off disk, and keeps itself current on its own - checking for changes every few seconds and picking up anything new within moments, so you never need to reload the page.
 The one place this matters is the question card: your answer reaches that piece of work only while it is still actively running, and if it has gone quiet the board says so plainly rather than pretending your answer landed.
-Hands-on jobs and decisions work differently - both are answered into a durable record, so you can clear them from the board whether or not the work that raised them is still running.
+Hands-on jobs and decisions work differently - both are answered into a durable record, so the work that raised them does not have to still be running.
+A hands-on job can always be cleared on that basis.
+A decision needs one thing more: at least one other live piece of work still depending on it, for the board to route your answer to.
+If none is left, the board says plainly that it cannot be closed from here, and that one goes to the conversation instead.
+
+The exception to all of the above is a hands-on job that firstmate has not finished turning into an answerable card yet - see "being recorded" under Needs you below.
+That step is firstmate's own live conversation's to do, so a brand-new hands-on job is the one thing on the board that does wait on a running session.
 
 **If you close the terminal window you started it from, the board stops.**
 Start it again next time with the same command, or leave that terminal window open (minimized is fine) if you want it to keep running in the background.
@@ -65,12 +71,14 @@ What changed
 ### Needs you
 
 Everything currently waiting on you, opened up in full - never a second tap required to see what it actually wants.
-The one that has been waiting longest sits at the top, and every card says how long it has been waiting.
+Each card carries a waiting time counted in whole days, and the longest-waiting one sits at the top.
+That figure is usually the day the underlying work entered the queue, not the moment that particular question was raised - the best signal the records actually carry, just coarser than it looks, and covered again under "When the board isn't sure".
 You will see one of these shapes:
 
 - **Question / Decision needed** - a question with a box for you to type your answer.
 - **Hands-on job** - what to go do by hand (provide something, click through a console, whatever it is), with a single "I've done this" button.
-  A "Hands-on job - being recorded" version can appear briefly first, with no button yet - firstmate is still writing the durable record for it, and it becomes the full card within moments.
+  A "Hands-on job - being recorded" version can appear first, with no button yet - the durable record that the button closes does not exist for it yet.
+  Writing that record is firstmate's own live conversation's job, so the card becomes the full one once firstmate has done it, and with no firstmate session running it can sit in this button-less form with no set timeframe.
 - **Waiting for your approval** - a PR opened for something built here, shown as a link to open, never a button - the board does not claim its checks have passed, only that it is open and waiting on you; open the link to see where it actually stands.
 
 When there is nothing here, it says **"Nothing needs you"** - but only when the board is confident that read is both current and complete.
@@ -90,7 +98,7 @@ The six words, in plain terms:
 | **Building** | Actively being worked on right now. |
 | **Checking** | Written, and being checked over before anything ships. |
 | **Waiting on something else** | Paused on something outside firstmate's control that should clear by itself - not stuck. |
-| **Stopped** | Something broke; firstmate is already on it, but you would want to know. |
+| **Stopped** | Something broke; it is firstmate's to pick up rather than yours to fix, but you would want to know. |
 | **Landed** | Finished and shipped. |
 
 "Landed" belongs to What changed, below: a project row never shows it, because the moment something actually ships, it moves down to that strip instead of staying in the live list.
@@ -109,6 +117,7 @@ Every one of these goes through the same guarded path firstmate itself uses, so 
 - **Answer a question, or send a decision** - type your answer, tap Send.
   Before it actually goes anywhere, the board shows you back exactly what you typed and asks **"Send exactly this?"** - you confirm or cancel.
   This is the only confirm step on the board, and it exists specifically to catch a phone typo before it reaches real work.
+  A decision also needs work still waiting on it for the board to route the answer to; if none is left, it tells you it cannot be closed from here and sends nothing, and your text stays in the box.
 - **Mark a hands-on job done** - tap **"I've done this."**
   This sends immediately, with no confirm step, because there is no text to double-check - it is one plain fact you are stating.
   It is irreversible from the board itself: there is no undo button here, only the conversation if you need to revisit it.
@@ -132,8 +141,11 @@ Bring these to the conversation instead, on your computer or from your phone:
 
 ## When the board isn't sure
 
-Two places the board deliberately chooses not to guess, both because a wrong reassurance is worse than an honest gap:
+Three places the board deliberately chooses not to guess, all because a wrong reassurance is worse than an honest gap:
 
+- **A card's waiting time is the age of the work, not of the question.**
+  Nothing in the records timestamps the moment a question was raised, so a card counts whole days from the day its underlying work entered the queue, and reads "waiting time unknown" when even that date is missing.
+  Card order follows the same figure, so the top of Needs you is the oldest piece of work waiting on you, which is not always the question that has sat longest.
 - **It will never call a PR "green" or ready to merge.**
   Today's records do not actually carry whether a PR's checks passed, so a card only ever says a PR is waiting for your approval and points you at the PR itself, where the real answer is one tap away.
 - **It withholds "Nothing needs you"** - showing the banner instead - whenever it cannot be sure its own read is both current and complete, for reasons like these: its most recent attempt to reach the fleet did not succeed, its last good read of the fleet is getting old, one piece of work's status is unclear, something waiting on you arrived in a shape it does not know how to show yet, live work it cannot tie to any project, a linked second mate could not be reached, or the page itself lost its connection to the board.
