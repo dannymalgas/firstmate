@@ -19,12 +19,13 @@ Open it once per device or browser and it is remembered after that; a second pho
 
 **Reaching it from your phone** works today only if the phone can reach the machine the board is running on - the same private network, or a tunnel you set up yourself.
 Add `--bind 0.0.0.0` to make it listen beyond just that machine, and the printed link will use the machine's network address instead of `localhost`.
+Do that only on a network you trust: the board speaks plain unencrypted HTTP with that credential sitting in the link, so on a shared or untrusted network the credential and everything the board shows you - project names, decision text, PR links - cross the wire in the clear, and anyone who picks that link up gets exactly the same read-and-answer access you have.
 A tunnel that reaches it from anywhere is not something firstmate sets up for you yet.
 
 **You do not need a conversation open with firstmate for the board to work.**
 It reads the same durable records firstmate itself reads, straight off disk, and keeps itself current on its own - checking for changes every few seconds and picking up anything new within moments, so you never need to reload the page.
-The one place this matters: answering something on the board only reaches a specific piece of work if that work is still actively running.
-If it has gone quiet, the board says so plainly rather than pretending your answer landed.
+The one place this matters is the question card: your answer reaches that piece of work only while it is still actively running, and if it has gone quiet the board says so plainly rather than pretending your answer landed.
+Hands-on jobs and decisions work differently - both are answered into a durable record, so you can clear them from the board whether or not the work that raised them is still running.
 
 **If you close the terminal window you started it from, the board stops.**
 Start it again next time with the same command, or leave that terminal window open (minimized is fine) if you want it to keep running in the background.
@@ -116,7 +117,7 @@ Every one of these goes through the same guarded path firstmate itself uses, so 
   Approving it happens the normal way, in the conversation (see below) - the board offers a link on purpose, never a button, so a mis-tap here can never be what lands code.
 
 If a send fails for any reason - the connection drops, the piece of work it was headed to has gone quiet, whatever - the board says so in plain words and leaves exactly what you typed sitting in the box.
-Read it, then either retry or take it to the conversation instead.
+Follow what that specific message tells you rather than assuming a second try is safe - one of them says outright not to send it again, because it could not confirm whether the first one was already recorded.
 It never tells you something went through when it cannot actually confirm that it did.
 
 ## What stays in the conversation
@@ -135,8 +136,10 @@ Two places the board deliberately chooses not to guess, both because a wrong rea
 
 - **It will never call a PR "green" or ready to merge.**
   Today's records do not actually carry whether a PR's checks passed, so a card only ever says a PR is waiting for your approval and points you at the PR itself, where the real answer is one tap away.
-- **It withholds "Nothing needs you"** - showing the banner instead - whenever it cannot be sure its own read is both current and complete: its last check of the fleet failed, that check is getting stale, one piece of work's status is unclear, a linked second mate could not be reached, or the page itself lost its connection to the board.
-  In every one of those cases the rest of the board still renders normally - only that one reassurance is held back, because that sentence's entire value is not having to double-check it.
+- **It withholds "Nothing needs you"** - showing the banner instead - whenever it cannot be sure its own read is both current and complete, for reasons like these: its most recent attempt to reach the fleet did not succeed, its last good read of the fleet is getting old, one piece of work's status is unclear, something waiting on you arrived in a shape it does not know how to show yet, live work it cannot tie to any project, a linked second mate could not be reached, or the page itself lost its connection to the board.
+  The banner always names the actual reason, so read it rather than working out which one applies.
+  In nearly every case the rest of the board still renders normally and only that one reassurance is held back, because that sentence's entire value is not having to double-check it.
+  The exception is before the board has completed its first read of the fleet, normally just the first moments after you start it: there is nothing to show yet, so the page stays empty under the banner until that read lands.
   When you see the banner, treat the rest of the page as the best available read, and use the conversation if you need a definitive answer right now.
 
 ## More detail
